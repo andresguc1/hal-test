@@ -488,72 +488,93 @@ async function countMatches(locator) {
 }
 
 const AMBIGUOUS_GETBYTEXT = /^getByText\(\s*(['"])((?:[^\\]|\\.)*)\1\s*\)\s*;?$/;
+const AMBIGUOUS_GETBYROLE = /^getByRole\(['"]([^'"]+)['"]/i;
 
-// If a persisted getByText selector matches several elements (substring match),
+// If a persisted getByText or getByRole selector matches several elements
+// (substring match for text, substring match for role name),
 // retry it with Playwright's { exact: true } option which the element picker
 // confirms as unique before storing it.
-async function disambiguateGetByText(page, selector) {
-    const match = (selector || '').trim().match(AMBIGUOUS_GETBYTEXT);
-    if (!match) return null;
-    const text = match[2].replace(/\\'/g, "'").replace(/\\"/g, '"');
-    try {
-        // Strategy 1: Try with exact: true first
-        const exactLocator = page.getByText(text, { exact: true });
-        const exactCount = await exactLocator.count();
-        if (exactCount === 1) {
-            const escaped = String(text).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-            return {
-                locator: exactLocator,
-                selector: `getByText('${escaped}', { exact: true })`,
-            };
-        }
+async function disambiguateSelector(page, selector) {
+    const trimmed = (selector || '').trim();
 
-        // Strategy 2: Try without exact (substring match) - might have been already exact
-        const softLocator = page.getByText(text);
-        const softCount = await softLocator.count();
-        if (softCount === 1) {
-            return {
-                locator: softLocator,
-                selector: `getByText('${text}')`,
-            };
-        }
+    // Strategy 1: Handle getByText with exact:true
+    const textMatch = trimmed.match(AMBIGUOUS_GETBYTEXT);
+    if (textMatch) {
+        const text = textMatch[2].replace(/\\'/g, "'").replace(/\\"/g, '"');
+        try {
+            const exactLocator = page.getByText(text, { exact: true });
+            const exactCount = await exactLocator.count();
+            if (exactCount === 1) {
+                const escaped = String(text).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+                return {
+                    locator: exactLocator,
+                    selector: `getByText('${escaped}', { exact: true })`,
+                };
+            }
 
-        // Strategy 3: Try combining text with role attribute to disambiguate
-        const roleOptions = { name: text, exact: true };
-        const roleLocator = page.getByRole('button', roleOptions);
-        const roleCount = await roleLocator.count();
-        if (roleCount === 1) {
-            return {
-                locator: roleLocator,
-                selector: `getByRole('button', { name: '${text}', exact: true })`,
-            };
-        }
-
-        // Strategy 4: Try combining text with [data-testid] or other attributes
-        const testIdLocator = page.locator('[data-testid]').filter({ hasText: text });
-        const testIdCount = await testIdLocator.count();
-        if (testIdCount === 1) {
-            return {
-                locator: testIdLocator,
-                selector: `[data-testid][hasText="${text}"]`,
-            };
-        }
-
-        // Strategy 5: Try with exact:true but also filter by role
-        const roleExactOptions = { name: text, exact: true };
-        const roleExactLocator = page.getByRole('button', roleExactOptions);
-        const roleExactCount = await roleExactLocator.count();
-        if (roleExactCount === 1) {
-            return {
-                locator: roleExactLocator,
-                selector: `getByRole('button', { name: '${text}', exact: true })`,
-            };
-        }
-
-        return null;
-    } catch {
-        return null;
+            const softLocator = page.getByText(text);
+            const softCount = await softLocator.count();
+            if (softCount === 1) {
+                return {
+                    locator: softLocator,
+                    selector: `getByText('${text}')`,
+                };
+            }
+        } catch {}
     }
+
+    // Strategy 2: Handle getByRole with exact:true
+    const roleMatch = trimmed.match(AMBIGUOUS_GETBYROLE);
+    if (roleMatch) {
+        const roleName = roleMatch[1];
+        try {
+            // Try with exact: true for link role
+            const roleExactOptions = { name: roleName, exact: true };
+            const roleExactLocator = page.getByRole('link', roleExactOptions);
+            const roleExactCount = await roleExactLocator.count();
+            if (roleExactCount === 1) {
+                return {
+                    locator: roleExactLocator,
+                    selector: `getByRole('link', { name: '${roleName}', exact: true })`,
+                };
+            }
+
+            // Try with exact: true for button role
+            const roleExactOptionsButton = { name: roleName, exact: true };
+            const roleExactLocatorButton = page.getByRole('button', roleExactOptionsButton);
+            const roleExactCountButton = await roleExactLocatorButton.count();
+            if (roleExactCountButton === 1) {
+                return {
+                    locator: roleExactLocatorButton,
+                    selector: `getByRole('button', { name: '${roleName}', exact: true })`,
+                };
+            }
+
+            // Try without exact but filter by role (link)
+            const roleOptions = { name: roleName };
+            const roleLocator = page.getByRole('link', roleOptions);
+            const roleCount = await roleLocator.count();
+            if (roleCount === 1) {
+                return {
+                    locator: roleLocator,
+                    selector: `getByRole('link', { name: '${roleName}' })`,
+                };
+            }
+
+            // Try without exact but filter by role (button)
+            const roleOptionsButton = { name: roleName };
+            const roleLocatorButton = page.getByRole('button', roleOptionsButton);
+            const roleCountButton = await roleLocatorButton.count();
+            if (roleCountButton === 1) {
+                return {
+                    locator: roleLocatorButton,
+                    selector: `getByRole('button', { name: '${roleName}' })`,
+                };
+            }
+        } catch {}
+    }
+
+    return null;
 }
 
 async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
@@ -590,7 +611,7 @@ async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
         const locator = buildPlaywrightLocator(page, normalized);
         const matches = await countMatches(locator);
         if (matches > 1) {
-            const exact = await disambiguateGetByText(page, primary);
+            const exact = await disambiguateSelector(page, primary);
             if (exact) {
                 return {
                     locator: exact.locator,
@@ -655,7 +676,7 @@ async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
     const matches = await countMatches(locator);
 
     if (matches > 1) {
-        const exact = await disambiguateGetByText(page, primary);
+        const exact = await disambiguateSelector(page, primary);
         if (exact) {
             locator = exact.locator;
             usedSelector = exact.selector;
