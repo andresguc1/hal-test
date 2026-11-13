@@ -650,6 +650,22 @@ export function useFlowExecution({
           });
       }
 
+      // Validate selectors for ambiguity on reachable execution nodes.
+      // Ambiguous selectors (multiple matching elements) cause Playwright
+      // strict mode violations at runtime, so we surface them before running.
+      for (const n of executionNodes) {
+        if (!reachableNodeIds.has(n.id)) continue;
+        const selectorMeta = n.data?.selectorMeta;
+        if (selectorMeta?.ambiguous) {
+          const selectorVal =
+            selectorMeta.selector || n.data?.selector || n.data?.configuration?.selector || '';
+          errors.push({
+            message: `Node "${n.data?.label || n.type}" has an ambiguous selector ("${selectorVal}") that matches multiple elements. This may cause strict mode violations. Use a data-testid, id, or disambiguate with { exact: true }.`,
+            nodeId: n.id,
+          });
+        }
+      }
+
       // Validate structure only using reachable nodes and edges
       try {
         const reachableNodes = executionNodes.filter((n) =>

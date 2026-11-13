@@ -228,20 +228,26 @@ function CustomNode({ data, selected }) {
 
         {/* Ambiguous Selector Badge */}
         {data?.selectorMeta?.ambiguous && !isHealed && (
-          <div
-            className={cn(
-              "absolute flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500 text-[10px] font-bold text-white shadow-lg border border-amber-400 z-10",
-              isHealed ? "top-2 right-9" : "top-2 right-2",
-            )}
-            title={
-              data.selectorMeta.cardinality
-                ? "Selector uses positional index (may break if element order changes)"
-                : "Multiple elements match this selector - may cause strict mode violations"
-            }
-          >
-            <AlertTriangle size={10} fill="currentColor" />
-            <span>{data.selectorMeta.cardinality ? "IDX" : "?"}</span>
-          </div>
+          <>
+            {/* Border accent on the node card */}
+            <div
+              className="absolute inset-0 rounded-lg border-2 border-amber-500/60 shadow-[0_0_12px_rgba(245,158,11,0.3)] pointer-events-none z-0"
+            />
+            <div
+              className={cn(
+                "absolute flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500 text-[10px] font-bold text-white shadow-lg border border-amber-300 z-10 animate-pulse",
+                isHealed ? "top-2 right-9" : "top-2 right-2",
+              )}
+              title={
+                data.selectorMeta.cardinality
+                  ? "Selector uses positional index (may break if element order changes)"
+                  : "Multiple elements match this selector - may cause strict mode violations"
+              }
+            >
+              <AlertTriangle size={11} fill="currentColor" />
+              <span>{data.selectorMeta.cardinality ? "IDX" : "AMB"}</span>
+            </div>
+          </>
         )}
 
         {/* Security Shield Badge */}

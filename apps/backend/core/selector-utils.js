@@ -3,7 +3,7 @@
 // ==========================================================
 /* global document */
 
-import SelectorRanker from './core/decisions/SelectorRanker.js';
+import SelectorRanker from './decisions/SelectorRanker.js';
 
 function extractQuotedValue(str, prefixLength) {
     const content = str.slice(prefixLength, -1);
@@ -488,7 +488,9 @@ async function countMatches(locator) {
 }
 
 const AMBIGUOUS_GETBYTEXT = /^getByText\(\s*(['"])((?:[^\\]|\\.)*)\1\s*\)\s*;?$/;
-const AMBIGUOUS_GETBYROLE = /^getByRole\(['"]([^'"]+)['"]/i;
+// Captura tanto el rol como el name de un getByRole('rol', { name: 'nombre' })
+const AMBIGUOUS_GETBYROLE =
+    /^getByRole\(\s*['"]([^'"]+)['"]\s*,\s*\{\s*[^}]*name\s*:\s*['"]([^'"]+)['"]/i;
 
 // If a persisted getByText or getByRole selector matches several elements
 // (substring match for text, substring match for role name),
@@ -520,60 +522,78 @@ async function disambiguateSelector(page, selector) {
                     selector: `getByText('${text}')`,
                 };
             }
-        } catch {}
+        } catch {
+            // getByText probe failed — fall through to the next strategy
+        }
     }
 
     // Strategy 2: Handle getByRole with exact:true
     const roleMatch = trimmed.match(AMBIGUOUS_GETBYROLE);
     if (roleMatch) {
-        const roleName = roleMatch[1];
+        const actualRole = roleMatch[1];
+        const roleName = roleMatch[2].replace(/\\'/g, "'").replace(/\\"/g, '"');
         try {
-            // Try with exact: true for link role
-            const roleExactOptions = { name: roleName, exact: true };
-            const roleExactLocator = page.getByRole('link', roleExactOptions);
+            // Try with exact: true using the actual role and name from the selector
+            const roleExactLocator = page.getByRole(actualRole, { name: roleName, exact: true });
             const roleExactCount = await roleExactLocator.count();
             if (roleExactCount === 1) {
                 return {
                     locator: roleExactLocator,
-                    selector: `getByRole('link', { name: '${roleName}', exact: true })`,
+                    selector: `getByRole('${actualRole}', { name: '${roleName}', exact: true })`,
                 };
             }
 
-            // Try with exact: true for button role
-            const roleExactOptionsButton = { name: roleName, exact: true };
-            const roleExactLocatorButton = page.getByRole('button', roleExactOptionsButton);
-            const roleExactCountButton = await roleExactLocatorButton.count();
-            if (roleExactCountButton === 1) {
-                return {
-                    locator: roleExactLocatorButton,
-                    selector: `getByRole('button', { name: '${roleName}', exact: true })`,
-                };
-            }
-
-            // Try without exact but filter by role (link)
-            const roleOptions = { name: roleName };
-            const roleLocator = page.getByRole('link', roleOptions);
+            // Try without exact using the actual role and name from the selector
+            const roleLocator = page.getByRole(actualRole, { name: roleName });
             const roleCount = await roleLocator.count();
             if (roleCount === 1) {
                 return {
                     locator: roleLocator,
-                    selector: `getByRole('link', { name: '${roleName}' })`,
+                    selector: `getByRole('${actualRole}', { name: '${roleName}' })`,
                 };
             }
-
-            // Try without exact but filter by role (button)
-            const roleOptionsButton = { name: roleName };
-            const roleLocatorButton = page.getByRole('button', roleOptionsButton);
-            const roleCountButton = await roleLocatorButton.count();
-            if (roleCountButton === 1) {
-                return {
-                    locator: roleLocatorButton,
-                    selector: `getByRole('button', { name: '${roleName}' })`,
-                };
-            }
-        } catch {}
+        } catch {
+            // getByRole probe failed — fall through
+        }
     }
 
+    return null;
+}
+
+/**
+ * Intenta encontrar un data-testid o id único entre los elementos que
+ * coinciden con el locator actual. Si lo encuentra, devuelve un selector
+ * CSS determinista ([data-testid="..."] o #id) que resuelve a un único
+ * elemento. Esto se aplica ANTES de las estrategias de { exact: true } para
+ * priorizar atributos estables sobre coincidencia de texto.
+ */
+async function findUniqueAttributeSelector(page, locator) {
+    try {
+        const count = await locator.count();
+        if (count === 0 || count > 20) return null;
+
+        const handles = await locator.all();
+        for (const handle of handles) {
+            // data-testid tiene prioridad sobre id
+            const testId = await handle.getAttribute('data-testid');
+            if (testId) {
+                const testIdCount = await page.locator(`[data-testid="${testId}"]`).count();
+                if (testIdCount === 1) {
+                    return `[data-testid="${testId}"]`;
+                }
+            }
+
+            const id = await handle.getAttribute('id');
+            if (id) {
+                const idCount = await page.locator(`#${id}`).count();
+                if (idCount === 1) {
+                    return `#${id}`;
+                }
+            }
+        }
+    } catch {
+        // Attribute inspection failed — no deterministic candidate
+    }
     return null;
 }
 
@@ -611,6 +631,24 @@ async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
         const locator = buildPlaywrightLocator(page, normalized);
         const matches = await countMatches(locator);
         if (matches > 1) {
+            // Paso 1: intentar encontrar data-testid o id único en los elementos coincidentes
+            const uniqueAttr = await findUniqueAttributeSelector(page, locator);
+            if (uniqueAttr) {
+                const uniqueLocator = buildPlaywrightLocator(page, uniqueAttr);
+                const uniqueMatches = await countMatches(uniqueLocator);
+                if (uniqueMatches === 1) {
+                    return {
+                        locator: uniqueLocator,
+                        usedSelector: uniqueAttr,
+                        selectorType: 'deterministic',
+                        resolution: 'primary',
+                        candidatesTried: [{ selector: uniqueAttr, status: 'attached' }],
+                        errors: [],
+                    };
+                }
+            }
+
+            // Paso 2: probar { exact: true } en getByText / getByRole
             const exact = await disambiguateSelector(page, primary);
             if (exact) {
                 return {
@@ -676,14 +714,38 @@ async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
     const matches = await countMatches(locator);
 
     if (matches > 1) {
-        const exact = await disambiguateSelector(page, primary);
-        if (exact) {
-            locator = exact.locator;
-            usedSelector = exact.selector;
-            effectiveSelectorType = 'text';
-            candidatesTried.push({ selector: usedSelector, status: 'attached' });
-        } else {
-            // Fallback: use deterministic selector ranking to find a unique candidate
+        let resolved = false;
+
+        // Paso 1: intentar encontrar data-testid o id único en los elementos coincidentes
+        const uniqueAttr = await findUniqueAttributeSelector(page, locator);
+        if (uniqueAttr) {
+            const uniqueLocator = buildPlaywrightLocator(page, uniqueAttr);
+            if ((await countMatches(uniqueLocator)) === 1) {
+                locator = uniqueLocator;
+                usedSelector = uniqueAttr;
+                effectiveSelectorType = 'deterministic';
+                candidatesTried.push({
+                    selector: usedSelector,
+                    status: 'deterministic-fallback',
+                });
+                resolved = true;
+            }
+        }
+
+        // Paso 2: probar { exact: true } en getByText / getByRole
+        if (!resolved) {
+            const exact = await disambiguateSelector(page, primary);
+            if (exact) {
+                locator = exact.locator;
+                usedSelector = exact.selector;
+                effectiveSelectorType = 'text';
+                candidatesTried.push({ selector: usedSelector, status: 'attached' });
+                resolved = true;
+            }
+        }
+
+        // Paso 3: fallback determinista por ranking del DOM
+        if (!resolved) {
             const dom = await page.evaluate(() => document.documentElement.outerHTML);
             const ranked = SelectorRanker.rankCandidates({
                 domSnippet: dom,
@@ -692,8 +754,7 @@ async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
             const best = ranked[0];
             if (best && best.confidence > 0 && !best.ambiguity) {
                 const candidateLocator = buildPlaywrightLocator(page, best.selector);
-                const candidateMatches = await countMatches(candidateLocator);
-                if (candidateMatches === 1) {
+                if ((await countMatches(candidateLocator)) === 1) {
                     locator = candidateLocator;
                     usedSelector = best.selector;
                     effectiveSelectorType = 'deterministic';

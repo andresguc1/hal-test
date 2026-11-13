@@ -213,11 +213,12 @@ describe('resolveTarget', () => {
             expect(count).toBe(1);
         });
 
-        it('should disambiguate an ambiguous getByText primary with exact:true (no candidates)', async () => {
+        it('should disambiguate an ambiguous getByText primary with unique id (no candidates)', async () => {
             const target = createTarget("getByText('Close')", {}, 'playwrightText');
             const result = await resolveTarget({ page, target, scope: 'element', timeout: 30000 });
 
-            expect(result.usedSelector).toContain('{ exact: true }');
+            expect(result.usedSelector).toBe('#modal-close');
+            expect(result.selectorType).toBe('deterministic');
             const count = await result.locator.count();
             expect(count).toBe(1);
         });
@@ -230,7 +231,8 @@ describe('resolveTarget', () => {
             );
             const result = await resolveTarget({ page, target, scope: 'element', timeout: 30000 });
 
-            expect(result.usedSelector).toContain('{ exact: true }');
+            expect(result.usedSelector).toBe('#modal-close');
+            expect(result.selectorType).toBe('deterministic');
             const count = await result.locator.count();
             expect(count).toBe(1);
         });
