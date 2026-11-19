@@ -20,6 +20,7 @@ import {
 import { cn } from "@/lib/utils";
 import {
   NODE_CATEGORIES,
+  NODE_TYPE_MAP,
   CATEGORY_STYLES,
   getColorTextClass,
   getColorHoverClass,
@@ -28,9 +29,12 @@ import {
 import HALQuote from "./HALQuote";
 
 const ToolboxItem = ({ label, nodeId, color, onAdd }) => {
-  // Select styles based on color theme, fallback to slate
-  const theme = CATEGORY_STYLES[color] || CATEGORY_STYLES.slate;
-  const hoverTextClass = getColorGroupHoverClass(color);
+  // Resolve color: use explicit prop, otherwise look up from NODE_TYPE_MAP,
+  // fallback to "slate" if node not found (should not happen with valid nodes)
+  const colorKey = color || NODE_TYPE_MAP[nodeId]?.color || "slate";
+  // Select styles based on color theme
+  const theme = CATEGORY_STYLES[colorKey];
+  const hoverTextClass = getColorGroupHoverClass(colorKey);
 
   return (
     <Motion.div
@@ -295,7 +299,6 @@ export default function ToolboxPanel({ addNode, favoriteNodes = [] }) {
                       key="favorites"
                       categoryKey="favorites"
                       icon={Star}
-                      color="amber"
                       nodes={favoriteNodes}
                       isOpen={!!openCategories["favorites"]}
                       onToggle={() => toggleCategory("favorites")}
