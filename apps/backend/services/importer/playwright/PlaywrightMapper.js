@@ -153,20 +153,23 @@ export class PlaywrightMapper extends AbstractMapper {
     }
 
     mapChainedLocatorCall(locatorCallExpr, methodName, args) {
-        const locatorExpr = this.buildLocatorExpression(locatorCallExpr);
-        if (!locatorExpr) return this.mapUnknownMethod(methodName);
+        const target = this.extractLocatorTarget(locatorCallExpr);
+        if (!target || !target.selector) return this.mapUnknownMethod(methodName);
 
         const action = this.pageMethodMap[methodName];
         if (!action) return this.mapUnknownMethod(methodName);
 
         // En llamadas encadenadas el selector ya vive en el objeto del locator,
         // así que los args se refieren al método (ej. locator.fill('text')).
-        return [this.buildAction(action, locatorExpr, args, methodName, true)];
+        return [
+            this.buildAction(action, target.selector, args, methodName, true, target.frameChain),
+        ];
     }
 
-    buildAction(action, selector, args, sourceMethod, isChained = false) {
+    buildAction(action, selector, args, sourceMethod, isChained = false, frameChain = []) {
         const entry = { action };
         if (selector) entry.selector = selector;
+        if (frameChain && frameChain.length > 0) entry.frameChain = frameChain;
 
         switch (action) {
             case 'open_url':
@@ -187,11 +190,13 @@ export class PlaywrightMapper extends AbstractMapper {
             case 'upload_file':
                 entry.filePath = this.extractString(isChained ? args[0] : args[1]);
                 break;
-            case 'drag_drop':
+            case 'drag_drop': {
+                const target = this.extractLocatorArg(args[1]);
                 entry.source = selector;
-                entry.target = this.extractLocatorArg(args[1]) || this.extractString(args[1]);
+                entry.target = target?.selector ?? this.extractString(args[1]);
                 delete entry.selector;
                 break;
+            }
             case 'resize_viewport': {
                 const size = args[0] && args[0].type === 'ObjectExpression' ? args[0] : null;
                 if (size) {
@@ -253,12 +258,13 @@ export class PlaywrightMapper extends AbstractMapper {
         // press: solo Enter es nativo (type_text + pressEnter); el resto manual
         if (methodName === 'press') {
             const key = this.extractString(args[1]);
-            const selector = this.extractLocatorArg(args[0]);
-            if (key && key.trim().toLowerCase() === 'enter' && selector) {
+            const target = this.extractLocatorArg(args[0]);
+            if (key && key.trim().toLowerCase() === 'enter' && target?.selector) {
                 return [
                     {
                         action: 'type_text',
-                        selector,
+                        selector: target.selector,
+                        ...(target.frameChain.length > 0 ? { frameChain: target.frameChain } : {}),
                         text: '',
                         pressEnter: true,
                     },
@@ -286,8 +292,10 @@ export class PlaywrightMapper extends AbstractMapper {
             return [this.buildAction(action, null, args, methodName)];
         }
 
-        const selector = this.extractLocatorArg(args[0]);
-        return [this.buildAction(action, selector, args, methodName)];
+        const target = this.extractLocatorArg(args[0]);
+        return [
+            this.buildAction(action, target?.selector, args, methodName, false, target?.frameChain),
+        ];
     }
 
     mapTestStep(args) {
@@ -313,6 +321,7 @@ export class PlaywrightMapper extends AbstractMapper {
 
     mapExpectAssertion(targetArgs, matcher, matcherArgs) {
         const target = this.extractLocatorTarget(targetArgs && targetArgs[0]);
+        const frameChain = target?.frameChain || [];
 
         if (matcher === 'not') {
             // Flujo not.toBeX() no se desambigua aquí; se deja a control humano.
@@ -365,7 +374,12 @@ export class PlaywrightMapper extends AbstractMapper {
         const assertion = {
             action: 'validate_semantic',
             assertionType: cfg.assertionType,
-            ...(typeof target === 'string' ? { selector: target } : {}),
+            ...(typeof target?.selector === 'string'
+                ? {
+                      selector: target.selector,
+                      ...(frameChain.length > 0 ? { frameChain } : {}),
+                  }
+                : {}),
             ...(cfg.expected !== undefined ? { expected: cfg.expected } : {}),
             ...(cfg.attribute ? { attribute: cfg.attribute } : {}),
             description: `Playwright assertion: ${matcher}`,
@@ -386,39 +400,37 @@ export class PlaywrightMapper extends AbstractMapper {
     // ---- Helpers de extracción de AST ----
 
     extractLocatorTarget(arg) {
+        return this.extractLocatorValue(arg);
+    }
+
+    extractLocatorArg(arg) {
+        return this.extractLocatorValue(arg);
+    }
+
+    extractLocatorValue(arg) {
         if (!arg) return null;
         switch (arg.type) {
             case 'StringLiteral':
             case 'TemplateLiteral':
-                return this.extractString(arg);
+                return { selector: this.extractString(arg), frameChain: [] };
             case 'CallExpression':
-            case 'MemberExpression':
-                return this.buildLocatorExpression(arg);
+            case 'MemberExpression': {
+                const frameChain = [];
+                return {
+                    selector: this.buildLocatorExpression(arg, frameChain),
+                    frameChain,
+                };
+            }
             default:
                 return null;
         }
     }
 
-    extractLocatorArg(arg) {
-        if (!arg) return undefined;
-        switch (arg.type) {
-            case 'StringLiteral':
-            case 'TemplateLiteral':
-                return this.extractString(arg);
-            case 'CallExpression':
-            case 'MemberExpression':
-                return this.buildLocatorExpression(arg);
-            default:
-                return undefined;
-        }
-    }
-
-    buildLocatorExpression(node) {
+    buildLocatorExpression(node, frameChain = null) {
         if (!node) return null;
 
         // page.locator('#x') / page.getByRole('button', { name })
         if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
-            const base = this.buildLocatorExpression(node.callee.object);
             const method = node.callee.property.name;
             if (
                 !/^(locator|getByRole|getByLabel|getByText|getByTestId|getByPlaceholder|getByAltText|getByTitle|filter|frameLocator)$/.test(
@@ -427,12 +439,26 @@ export class PlaywrightMapper extends AbstractMapper {
             ) {
                 return null;
             }
+
+            // Los frameLocator(...) viven en frameChain, no en el selector final.
+            if (method === 'frameLocator' && frameChain) {
+                const host = this.extractString(node.arguments?.[0]);
+                if (host !== undefined && host !== null) frameChain.unshift(host);
+                return this.buildLocatorExpression(node.callee.object, frameChain);
+            }
+
+            const base = this.buildLocatorExpression(node.callee.object, frameChain);
             const inner = this.serializeCall(method, node.arguments || []);
             return base ? `${base}.${inner}` : inner;
         }
 
         if (node.type === 'CallExpression' && node.callee.type === 'Identifier') {
             const method = node.callee.name;
+            if (method === 'frameLocator' && frameChain) {
+                const host = this.extractString(node.arguments?.[0]);
+                if (host !== undefined && host !== null) frameChain.unshift(host);
+                return null;
+            }
             if (
                 /^(locator|getByRole|getByLabel|getByText|getByTestId|getByPlaceholder|getByAltText|getByTitle|getByExactText)$/.test(
                     method,

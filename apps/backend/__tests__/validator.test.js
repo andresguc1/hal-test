@@ -167,4 +167,26 @@ describe('Middleware de Validación Joi (validate.js)', () => {
         expect(next).toHaveBeenCalledWith();
         expect(req.body.age).toBe('{{unresolvedAgeVar}}');
     });
+
+    test('preserves frame scope and target metadata stripped by strict schemas', () => {
+        const { req, res, next } = mockHttp({
+            body: {
+                name: 'Alice',
+                frameChain: ['#outer', '#inner'],
+                candidates: { playwrightRole: "getByRole('button')" },
+                selectorType: 'playwrightRole',
+                target: { selector: '#x', frameChain: ['#frame'] },
+            },
+        });
+
+        validate({ body: bodySchema })(req, res, next);
+
+        expect(next).toHaveBeenCalledTimes(1);
+        expect(req.body.frameChain).toEqual(['#outer', '#inner']);
+        expect(req.body.candidates).toEqual({ playwrightRole: "getByRole('button')" });
+        expect(req.body.selectorType).toBe('playwrightRole');
+        expect(req.body.target.frameChain).toEqual(['#frame']);
+        // Schema-owned fields still follow Joi defaults.
+        expect(req.body.age).toBe(30);
+    });
 });

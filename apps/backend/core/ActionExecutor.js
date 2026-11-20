@@ -203,9 +203,14 @@ async function executePlaywrightAction(req, res, actionName, actionLogic) {
                 }, label)
                 .catch(() => {});
 
-            if (resolvedOpts.selector) {
+            const highlightSelector = resolvedOpts.selector || resolvedOpts.target?.selector;
+            if (highlightSelector) {
                 try {
-                    const locator = buildPlaywrightLocator(page, resolvedOpts.selector);
+                    const locator = buildPlaywrightLocator(
+                        page,
+                        highlightSelector,
+                        resolvedOpts.frameChain,
+                    );
                     await locator
                         .evaluate((el) => {
                             el.style.outline = '3px solid #6366f1';

@@ -160,7 +160,10 @@ export function useFlowExecution({
     try {
       useExecutionStore.getState().resetExecution();
     } catch (storeErr) {
-      console.warn("[useFlowExecution] Failed to reset execution store:", storeErr);
+      console.warn(
+        "[useFlowExecution] Failed to reset execution store:",
+        storeErr,
+      );
     }
 
     if (!activeBrowserId) {
@@ -389,6 +392,18 @@ export function useFlowExecution({
           const builder = payloadBuilders[type];
           const bodyToSend = builder ? builder(payload || {}) : payload || {};
           bodyToSend.nodeId = nodeId;
+          // Payload builders whitelist their fields. SmartPicker stores frame
+          // scope next to the target in node configuration, so carry it through
+          // explicitly or iframe picks would silently execute in the main page.
+          if (payload?.frameChain !== undefined) {
+            bodyToSend.frameChain = payload.frameChain;
+          }
+          if (payload?.target?.frameChain !== undefined) {
+            bodyToSend.target = {
+              ...(bodyToSend.target || {}),
+              frameChain: payload.target.frameChain,
+            };
+          }
           if (payload?.customLabel)
             bodyToSend.customLabel = payload.customLabel;
           if (payload?.label) bodyToSend.label = payload.label;
@@ -658,7 +673,10 @@ export function useFlowExecution({
         const selectorMeta = n.data?.selectorMeta;
         if (selectorMeta?.ambiguous) {
           const selectorVal =
-            selectorMeta.selector || n.data?.selector || n.data?.configuration?.selector || '';
+            selectorMeta.selector ||
+            n.data?.selector ||
+            n.data?.configuration?.selector ||
+            "";
           errors.push({
             message: `Node "${n.data?.label || n.type}" has an ambiguous selector ("${selectorVal}") that matches multiple elements. This may cause strict mode violations. Use a data-testid, id, or disambiguate with { exact: true }.`,
             nodeId: n.id,

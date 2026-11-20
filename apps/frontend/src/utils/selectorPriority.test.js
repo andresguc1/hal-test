@@ -1,32 +1,36 @@
-import { describe, it, expect } from 'vitest';
-import { PLAYWRIGHT_SELECTOR_PRIORITY, pickBestSelector, isPlaywrightLocator } from './selectorPriority';
+import { describe, it, expect } from "vitest";
+import {
+  PLAYWRIGHT_SELECTOR_PRIORITY,
+  pickBestSelector,
+  isPlaywrightLocator,
+} from "./selectorPriority";
 
-describe('PLAYWRIGHT_SELECTOR_PRIORITY', () => {
+describe("PLAYWRIGHT_SELECTOR_PRIORITY", () => {
   // The priority order follows Playwright's recommended strategies for reliable
   // element identification. The order prioritizes semantic selectors (getByRole,
   // getByLabel, etc.) over CSS/XPath fallbacks.
-  it('has the correct priority order', () => {
+  it("has the correct priority order", () => {
     // Priority 1-5: Playwright semantic selectors (recommended strategies)
-    expect(PLAYWRIGHT_SELECTOR_PRIORITY[0]).toBe('playwrightRole');
-    expect(PLAYWRIGHT_SELECTOR_PRIORITY[1]).toBe('playwrightLabel');
-    expect(PLAYWRIGHT_SELECTOR_PRIORITY[2]).toBe('playwrightPlaceholder');
-    expect(PLAYWRIGHT_SELECTOR_PRIORITY[3]).toBe('playwrightText');
-    expect(PLAYWRIGHT_SELECTOR_PRIORITY[4]).toBe('playwrightTestId');
-    expect(PLAYWRIGHT_SELECTOR_PRIORITY[5]).toBe('testId');
+    expect(PLAYWRIGHT_SELECTOR_PRIORITY[0]).toBe("playwrightRole");
+    expect(PLAYWRIGHT_SELECTOR_PRIORITY[1]).toBe("playwrightLabel");
+    expect(PLAYWRIGHT_SELECTOR_PRIORITY[2]).toBe("playwrightPlaceholder");
+    expect(PLAYWRIGHT_SELECTOR_PRIORITY[3]).toBe("playwrightText");
+    expect(PLAYWRIGHT_SELECTOR_PRIORITY[4]).toBe("playwrightTestId");
+    expect(PLAYWRIGHT_SELECTOR_PRIORITY[5]).toBe("testId");
     // Priority 6-13: Additional identifiers and fallbacks
-    expect(PLAYWRIGHT_SELECTOR_PRIORITY[6]).toBe('id');
-    expect(PLAYWRIGHT_SELECTOR_PRIORITY[7]).toBe('name');
-    expect(PLAYWRIGHT_SELECTOR_PRIORITY[8]).toBe('aria');
-    expect(PLAYWRIGHT_SELECTOR_PRIORITY[10]).toBe('text');
-    expect(PLAYWRIGHT_SELECTOR_PRIORITY[11]).toBe('cssPath');
-    expect(PLAYWRIGHT_SELECTOR_PRIORITY[11]).toBe('xpath');
+    expect(PLAYWRIGHT_SELECTOR_PRIORITY[6]).toBe("id");
+    expect(PLAYWRIGHT_SELECTOR_PRIORITY[7]).toBe("name");
+    expect(PLAYWRIGHT_SELECTOR_PRIORITY[8]).toBe("aria");
+    expect(PLAYWRIGHT_SELECTOR_PRIORITY[9]).toBe("text");
+    expect(PLAYWRIGHT_SELECTOR_PRIORITY[10]).toBe("cssPath");
+    expect(PLAYWRIGHT_SELECTOR_PRIORITY[11]).toBe("xpath");
     // Note: playwrightAltText and playwrightTitle are no longer in the main
     // priority list but can be used as additional fallbacks if needed.
   });
 });
 
-describe('isPlaywrightLocator', () => {
-  it('recognises bare getBy* locators', () => {
+describe("isPlaywrightLocator", () => {
+  it("recognises bare getBy* locators", () => {
     expect(isPlaywrightLocator("getByText('Submit')")).toBe(true);
     expect(isPlaywrightLocator("getByRole('button', { name: 'Save' })")).toBe(
       true,
@@ -41,6 +45,15 @@ describe('isPlaywrightLocator', () => {
     ).toBe(true);
   });
 
+  it("recognises frame-scoped locators", () => {
+    expect(
+      isPlaywrightLocator("page.frameLocator('#a').getByRole('button')"),
+    ).toBe(true);
+    expect(
+      isPlaywrightLocator("page.frameLocator('#a').locator('.target')"),
+    ).toBe(true);
+  });
+
   it("rejects CSS, XPath and non-string values", () => {
     expect(isPlaywrightLocator("#showOverview")).toBe(false);
     expect(isPlaywrightLocator("div > button")).toBe(false);
@@ -51,8 +64,8 @@ describe('isPlaywrightLocator', () => {
   });
 });
 
-describe('pickBestSelector', () => {
-  it('returns the best semantic selector when candidates are available', () => {
+describe("pickBestSelector", () => {
+  it("returns the best semantic selector when candidates are available", () => {
     const result = pickBestSelector({
       candidates: {
         playwrightRole: 'getByRole("button")',
@@ -60,7 +73,7 @@ describe('pickBestSelector', () => {
       },
     });
     // The selector should be the playwrightRole candidate
-    expect(result.selector).toBe("getByRole("button")");
+    expect(result.selector).toBe('getByRole("button")');
     expect(result.type).toBe("playwrightRole");
   });
 

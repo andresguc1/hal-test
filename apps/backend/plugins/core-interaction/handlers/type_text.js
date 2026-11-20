@@ -11,8 +11,8 @@ const typeText = (req, res) =>
         if (text === undefined || text === null) throw new Error(req.t('errors.text_required'));
 
         const actionOptions = playTimeout(timeout);
-        const targetSelector = await normalizeSelectorForDotId(page, selector);
-        const locator = buildPlaywrightLocator(page, targetSelector);
+        const targetSelector = await normalizeSelectorForDotId(page, selector, opts.frameChain);
+        const locator = buildPlaywrightLocator(page, targetSelector, opts.frameChain);
 
         if (clearBeforeType) {
             if (delay > 0) {

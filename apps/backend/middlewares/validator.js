@@ -132,7 +132,9 @@ const validate = (schemas) => (req, res, next) => {
         }
     }
     // 6. If validation is successful, replace request data with cleaned data.
-    // 🛡️ PRESERVE metadata fields commonly used outside schema scope
+    // 🛡️ PRESERVE metadata and target-context fields that many schemas omit or
+    // that stripUnknown would otherwise drop. Frame scope is part of the target
+    // identity and must survive validation for iframe-aware replay.
     const originalNodeId = req.body?.nodeId;
     const originalRunId = req.body?.runId;
     const originalBrowserId = req.body?.browserId;
@@ -145,6 +147,11 @@ const validate = (schemas) => (req, res, next) => {
     const originalCompositeNodeId = req.body?.compositeNodeId;
     const originalSubflowId = req.body?.subflowId;
     const originalParentNodeId = req.body?.parentNodeId;
+    const originalFrameChain = req.body?.frameChain;
+    const originalTarget = req.body?.target;
+    const originalCandidates = req.body?.candidates;
+    const originalSelectorType = req.body?.selectorType;
+    const originalSelectorMeta = req.body?.selectorMeta;
 
     if (schemas.body) {
         req.body = cleanedValues.body;
@@ -162,6 +169,46 @@ const validate = (schemas) => (req, res, next) => {
             req.body.compositeNodeId = originalCompositeNodeId;
         if (originalSubflowId !== undefined) req.body.subflowId = originalSubflowId;
         if (originalParentNodeId !== undefined) req.body.parentNodeId = originalParentNodeId;
+        // Restore only when stripped so schema-normalized values still win.
+        if (originalFrameChain !== undefined && req.body.frameChain === undefined) {
+            req.body.frameChain = originalFrameChain;
+        }
+        if (originalTarget !== undefined && req.body.target === undefined) {
+            req.body.target = originalTarget;
+        } else if (
+            originalTarget &&
+            typeof originalTarget === 'object' &&
+            req.body.target &&
+            typeof req.body.target === 'object'
+        ) {
+            if (
+                originalTarget.frameChain !== undefined &&
+                req.body.target.frameChain === undefined
+            ) {
+                req.body.target.frameChain = originalTarget.frameChain;
+            }
+            if (
+                originalTarget.candidates !== undefined &&
+                req.body.target.candidates === undefined
+            ) {
+                req.body.target.candidates = originalTarget.candidates;
+            }
+            if (
+                originalTarget.selectorType !== undefined &&
+                req.body.target.selectorType === undefined
+            ) {
+                req.body.target.selectorType = originalTarget.selectorType;
+            }
+        }
+        if (originalCandidates !== undefined && req.body.candidates === undefined) {
+            req.body.candidates = originalCandidates;
+        }
+        if (originalSelectorType !== undefined && req.body.selectorType === undefined) {
+            req.body.selectorType = originalSelectorType;
+        }
+        if (originalSelectorMeta !== undefined && req.body.selectorMeta === undefined) {
+            req.body.selectorMeta = originalSelectorMeta;
+        }
     }
     if (schemas.params) req.params = cleanedValues.params;
     if (schemas.query) req.query = cleanedValues.query;

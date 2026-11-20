@@ -23,8 +23,12 @@ const scroll = (req, res) =>
             y,
         } = opts;
 
-        const targetSelector = selector ? await normalizeSelectorForDotId(page, selector) : null;
-        let locator = targetSelector ? buildPlaywrightLocator(page, targetSelector) : null;
+        const targetSelector = selector
+            ? await normalizeSelectorForDotId(page, selector, opts.frameChain)
+            : null;
+        let locator = targetSelector
+            ? buildPlaywrightLocator(page, targetSelector, opts.frameChain)
+            : null;
         const vertical = direction !== 'left' && direction !== 'right';
 
         // When the selected element has no scrollable overflow (e.g. a plain

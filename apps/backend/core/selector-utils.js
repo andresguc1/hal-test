@@ -121,42 +121,173 @@ function parseOptionsObject(content) {
     return options;
 }
 
+// ---------------------------------------------------------------------------
+// Frame-aware element targeting
+// ---------------------------------------------------------------------------
+// A target may carry `frameChain`: an ordered list of iframe host selectors
+// resolved from the page root before the element locator is evaluated. Frame
+// scope lives on the target itself — never in a global/session registry — so
+// replay and concurrent runs stay deterministic. Both `page.frameLocator(…)`
+// strings (as emitted by the importer) and explicit `frameChain` arrays are
+// accepted and resolve to the same Playwright-native `FrameLocator` chain.
+
+const FRAME_LOCATOR_CALL_RE = /^frameLocator\s*\((.*)\)$/i;
+
+function unquoteValue(raw) {
+    const value = String(raw ?? '').trim();
+    if (
+        value.length >= 2 &&
+        ((value[0] === "'" && value.at(-1) === "'") || (value[0] === '"' && value.at(-1) === '"'))
+    ) {
+        return value.slice(1, -1).replace(/\\'/g, "'").replace(/\\"/g, '"');
+    }
+    return value;
+}
+
+function quoteValue(value) {
+    return `'${String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+}
+
+function normalizeFrameChain(frameChain) {
+    if (!frameChain) return [];
+    let raw = frameChain;
+    if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (!trimmed) return [];
+        if (trimmed.startsWith('[')) {
+            try {
+                raw = JSON.parse(trimmed);
+            } catch {
+                raw = [trimmed];
+            }
+        } else {
+            raw = [trimmed];
+        }
+    }
+    if (!Array.isArray(raw)) return [];
+    return raw
+        .map((entry) => {
+            if (typeof entry !== 'string') return '';
+            let value = entry.trim().replace(/^page\./, '');
+            const match = value.match(FRAME_LOCATOR_CALL_RE);
+            return match ? unquoteValue(match[1]) : value;
+        })
+        .filter(Boolean);
+}
+
+function hasEmbeddedFrameChain(selector) {
+    return /^(?:page\.)?frameLocator\s*\(/i.test(String(selector || '').trim());
+}
+
+function resolveFrameRoot(page, frameChain) {
+    let root = page;
+    for (const host of normalizeFrameChain(frameChain)) {
+        root = root.frameLocator(host);
+    }
+    return root;
+}
+
+function buildFrameChainExpression(frameChain) {
+    const chain = normalizeFrameChain(frameChain);
+    if (!chain.length) return 'page';
+    return `page${chain.map((host) => `.frameLocator(${quoteValue(host)})`).join('')}`;
+}
+
+/**
+ * Bridge for legacy helpers that accept a `page` but only use document-scoped
+ * primitives (`locator`, `getBy*`, `evaluate`, `waitForTimeout`). It presents a
+ * frame root with the same surface so those helpers work inside an iframe
+ * without each one needing its own frame parameter.
+ */
+function createFrameScopedPage(page, frameChain) {
+    const chain = normalizeFrameChain(frameChain);
+    if (!chain.length) return page;
+
+    const root = resolveFrameRoot(page, chain);
+    const scoped = {
+        isClosed: () => page.isClosed(),
+        waitForTimeout: (ms) => page.waitForTimeout(ms),
+        evaluate: (fn, arg) => root.locator('html').evaluate(fn, arg),
+        locator: (selector, options) => root.locator(selector, options),
+        mouse: page.mouse,
+        keyboard: page.keyboard,
+        frameRoot: root,
+    };
+    for (const method of [
+        'getByRole',
+        'getByText',
+        'getByLabel',
+        'getByTestId',
+        'getByPlaceholder',
+        'getByAltText',
+        'getByTitle',
+    ]) {
+        scoped[method] = (...args) => root[method](...args);
+    }
+    return scoped;
+}
+
+// Like splitLocatorChain, but tolerates a bare `frameLocator(…)` root and
+// returns only the call parts (no artificial `page` entry).
+function splitLocatorChainCalls(selector) {
+    const trimmed = String(selector || '').trim();
+    const chain = trimmed.startsWith('page.') ? trimmed.slice(5) : trimmed;
+    const parts = [];
+    let current = '';
+    let inQuotes = false;
+    let quoteChar = null;
+
+    for (let i = 0; i < chain.length; i++) {
+        const char = chain[i];
+        if (inQuotes) {
+            current += char;
+            if (char === quoteChar && (i === 0 || chain[i - 1] !== '\\')) inQuotes = false;
+        } else if (char === "'" || char === '"') {
+            inQuotes = true;
+            quoteChar = char;
+            current += char;
+        } else if (char === '.') {
+            if (current) parts.push(current);
+            current = '';
+        } else {
+            current += char;
+        }
+    }
+    if (current) parts.push(current);
+    return parts;
+}
+
 function buildChainedLocator(page, selector) {
-    const parts = splitLocatorChain(selector);
-    if (!parts || parts.length < 2) return page.locator(selector);
+    const parts = splitLocatorChainCalls(selector);
+    if (!parts.length) return page.locator(selector);
 
-    let locator = null;
+    // Page, FrameLocator and Locator all expose getBy* / locator(); Locator
+    // additionally exposes frameLocator(), filter(), nth(), first() and last().
+    let current = page;
 
-    for (let i = 1; i < parts.length; i++) {
-        const call = parts[i];
-        const method = call.split('(')[0];
+    for (const call of parts) {
+        const method = call.split('(')[0].trim();
+        const arg = () => unquoteValue(call.slice(method.length + 1, -1));
 
         switch (method) {
-            case 'getByTestId': {
-                const value = extractQuotedValue(call, method.length + 1);
-                locator = locator ? locator.getByTestId(value) : page.getByTestId(value);
+            case 'frameLocator':
+                current = current.frameLocator(arg());
                 break;
-            }
-            case 'getByPlaceholder': {
-                const value = extractQuotedValue(call, method.length + 1);
-                locator = locator ? locator.getByPlaceholder(value) : page.getByPlaceholder(value);
+            case 'getByTestId':
+                current = current.getByTestId(arg());
                 break;
-            }
-            case 'getByLabel': {
-                const value = extractQuotedValue(call, method.length + 1);
-                locator = locator ? locator.getByLabel(value) : page.getByLabel(value);
+            case 'getByPlaceholder':
+                current = current.getByPlaceholder(arg());
                 break;
-            }
-            case 'getByAltText': {
-                const value = extractQuotedValue(call, method.length + 1);
-                locator = locator ? locator.getByAltText(value) : page.getByAltText(value);
+            case 'getByLabel':
+                current = current.getByLabel(arg());
                 break;
-            }
-            case 'getByTitle': {
-                const value = extractQuotedValue(call, method.length + 1);
-                locator = locator ? locator.getByTitle(value) : page.getByTitle(value);
+            case 'getByAltText':
+                current = current.getByAltText(arg());
                 break;
-            }
+            case 'getByTitle':
+                current = current.getByTitle(arg());
+                break;
             case 'getByText': {
                 const content = call.slice(method.length + 1, -1);
                 const firstQuote = content[0];
@@ -175,14 +306,9 @@ function buildChainedLocator(page, selector) {
                         }
                     }
                     const options = extractOptionsAfterFirstArg(content, j);
-                    const callWithOptions = Object.keys(options).length > 0;
-                    locator = locator
-                        ? callWithOptions
-                            ? locator.getByText(text, options)
-                            : locator.getByText(text)
-                        : callWithOptions
-                          ? page.getByText(text, options)
-                          : page.getByText(text);
+                    current = Object.keys(options).length
+                        ? current.getByText(text, options)
+                        : current.getByText(text);
                 }
                 break;
             }
@@ -204,22 +330,15 @@ function buildChainedLocator(page, selector) {
                         }
                     }
                     const options = extractOptionsAfterFirstArg(content, j);
-                    const callWithOptions = Object.keys(options).length > 0;
-                    locator = locator
-                        ? callWithOptions
-                            ? locator.getByRole(role, options)
-                            : locator.getByRole(role)
-                        : callWithOptions
-                          ? page.getByRole(role, options)
-                          : page.getByRole(role);
+                    current = Object.keys(options).length
+                        ? current.getByRole(role, options)
+                        : current.getByRole(role);
                 }
                 break;
             }
-            case 'locator': {
-                const value = extractQuotedValue(call, method.length + 1);
-                locator = locator ? locator.locator(value) : page.locator(value);
+            case 'locator':
+                current = current.locator(arg());
                 break;
-            }
             case 'filter': {
                 const content = call.slice(method.length + 1, -1).trim();
                 let filterOptions = {};
@@ -233,58 +352,49 @@ function buildChainedLocator(page, selector) {
                 } else {
                     filterOptions = { hasText: content };
                 }
-                locator = locator.filter(filterOptions);
+                current = current.filter(filterOptions);
                 break;
             }
-            case 'nth': {
-                const content = call.slice(method.length + 1, -1).trim();
-                const index = parseInt(content, 10);
-                locator = locator.nth(index);
+            case 'nth':
+                current = current.nth(parseInt(call.slice(method.length + 1, -1).trim(), 10));
                 break;
-            }
-            case 'first': {
-                locator = locator.first();
+            case 'first':
+                current = current.first();
                 break;
-            }
-            case 'last': {
-                locator = locator.last();
+            case 'last':
+                current = current.last();
                 break;
-            }
             default:
-                return page.locator(selector);
+                return current.locator(selector);
         }
     }
 
-    return locator;
+    return current;
 }
 
-function buildPlaywrightLocator(page, selector) {
-    if (!selector || typeof selector !== 'string') return page.locator(selector);
-
-    const trimmed = selector.trim();
-
+function buildLocatorFromRoot(root, trimmed) {
     if (trimmed.startsWith('page.')) {
-        return buildChainedLocator(page, trimmed);
+        return buildChainedLocator(root, trimmed);
     }
 
     if (/^getByTestId\(/i.test(trimmed)) {
-        return page.getByTestId(extractQuotedValue(trimmed, 12));
+        return root.getByTestId(extractQuotedValue(trimmed, 12));
     }
 
     if (/^getByPlaceholder\(/i.test(trimmed)) {
-        return page.getByPlaceholder(extractQuotedValue(trimmed, 17));
+        return root.getByPlaceholder(extractQuotedValue(trimmed, 17));
     }
 
     if (/^getByLabel\(/i.test(trimmed)) {
-        return page.getByLabel(extractQuotedValue(trimmed, 11));
+        return root.getByLabel(extractQuotedValue(trimmed, 11));
     }
 
     if (/^getByAltText\(/i.test(trimmed)) {
-        return page.getByAltText(extractQuotedValue(trimmed, 13));
+        return root.getByAltText(extractQuotedValue(trimmed, 13));
     }
 
     if (/^getByTitle\(/i.test(trimmed)) {
-        return page.getByTitle(extractQuotedValue(trimmed, 11));
+        return root.getByTitle(extractQuotedValue(trimmed, 11));
     }
 
     if (/^getByText\(/i.test(trimmed)) {
@@ -306,10 +416,10 @@ function buildPlaywrightLocator(page, selector) {
             }
             const options = extractOptionsAfterFirstArg(content, j);
             return Object.keys(options).length > 0
-                ? page.getByText(text, options)
-                : page.getByText(text);
+                ? root.getByText(text, options)
+                : root.getByText(text);
         }
-        return page.getByText(extractQuotedValue(trimmed, 10));
+        return root.getByText(extractQuotedValue(trimmed, 10));
     }
 
     if (/^getByRole\(/i.test(trimmed)) {
@@ -332,25 +442,40 @@ function buildPlaywrightLocator(page, selector) {
 
             const options = extractOptionsAfterFirstArg(content, i);
             return Object.keys(options).length > 0
-                ? page.getByRole(role, options)
-                : page.getByRole(role);
+                ? root.getByRole(role, options)
+                : root.getByRole(role);
         }
         throw new Error(
-            `Invalid getByRole format: "${selector}". Use getByRole('button', { name: 'Submit' })`,
+            `Invalid getByRole format: "${trimmed}". Use getByRole('button', { name: 'Submit' })`,
         );
     }
 
     if (/^\/\//.test(trimmed) || /^\.\.\//.test(trimmed) || /^\(?\/\//.test(trimmed)) {
-        return page.locator(`xpath=${trimmed}`);
+        return root.locator(`xpath=${trimmed}`);
     }
 
-    return page.locator(selector);
+    return root.locator(trimmed);
+}
+
+function buildPlaywrightLocator(page, selector, frameChain) {
+    if (!selector || typeof selector !== 'string') return page.locator(selector);
+
+    const trimmed = selector.trim();
+
+    // Imported/recorded locators may already embed frameLocator(…) in the
+    // string. Normalize them into a chain rooted at `page` so runtime and
+    // importer share one resolution path.
+    if (hasEmbeddedFrameChain(trimmed)) {
+        return buildChainedLocator(page, trimmed.startsWith('page.') ? trimmed : `page.${trimmed}`);
+    }
+
+    return buildLocatorFromRoot(resolveFrameRoot(page, frameChain), trimmed);
 }
 
 // Matches a getBy* locator call, whether bare (`getByText('x')`), namespaced
 // (`page.getByRole('button')`) or chained (`page.locator('#x').getByText('y')`).
 const PLAYWRIGHT_LOCATOR_RE =
-    /(?:^|\.)\s*getBy(?:Role|Text|Label|TestId|Placeholder|AltText|Title)\s*\(/i;
+    /(?:^|\.)\s*(?:frameLocator|getBy(?:Role|Text|Label|TestId|Placeholder|AltText|Title))\s*\(/i;
 
 function isPlaywrightLocator(selector) {
     return typeof selector === 'string' && PLAYWRIGHT_LOCATOR_RE.test(selector.trim());
@@ -376,18 +501,19 @@ function convertPlaywrightLocator(selector) {
     return selector;
 }
 
-async function normalizeSelectorForDotId(page, selector) {
+async function normalizeSelectorForDotId(page, selector, frameChain) {
     if (!selector || typeof selector !== 'string') return selector;
 
     const converted = convertPlaywrightLocator(selector);
 
     if (!converted.startsWith('#') || !converted.includes('.')) return converted;
 
+    const root = resolveFrameRoot(page, frameChain);
     const idValue = converted.slice(1);
     const attributeSelector = `[id="${idValue.replace(/"/g, '\\"')}"]`;
     let originalCount = 0;
     try {
-        originalCount = await page.locator(converted).count();
+        originalCount = await root.locator(converted).count();
     } catch (err) {
         originalCount = 0;
     }
@@ -396,7 +522,7 @@ async function normalizeSelectorForDotId(page, selector) {
 
     let fallbackCount = 0;
     try {
-        fallbackCount = await page.locator(attributeSelector).count();
+        fallbackCount = await root.locator(attributeSelector).count();
     } catch (err) {
         fallbackCount = 0;
     }
@@ -449,9 +575,9 @@ function isValidSelectorString(sel) {
     return typeof sel === 'string' && sel.trim().length > 0;
 }
 
-async function probeAttached(page, selector, probeTimeoutMs, signal) {
+async function probeAttached(page, selector, probeTimeoutMs, signal, frameChain) {
     try {
-        const locator = buildPlaywrightLocator(page, selector);
+        const locator = buildPlaywrightLocator(page, selector, frameChain);
         await locator.waitFor({ state: 'attached', timeout: probeTimeoutMs, signal });
         return { locator, error: null };
     } catch (err) {
@@ -467,7 +593,7 @@ async function probeAttached(page, selector, probeTimeoutMs, signal) {
         // several elements. Distinguish that "attached but ambiguous" case from
         // a genuinely missing element by counting matches.
         try {
-            const locator = buildPlaywrightLocator(page, selector);
+            const locator = buildPlaywrightLocator(page, selector, frameChain);
             const matches = await locator.count();
             if (matches > 1) return { locator, error: null, ambiguous: true };
         } catch {
@@ -496,15 +622,16 @@ const AMBIGUOUS_GETBYROLE =
 // (substring match for text, substring match for role name),
 // retry it with Playwright's { exact: true } option which the element picker
 // confirms as unique before storing it.
-async function disambiguateSelector(page, selector) {
+async function disambiguateSelector(page, selector, frameChain) {
     const trimmed = (selector || '').trim();
+    const root = resolveFrameRoot(page, frameChain);
 
     // Strategy 1: Handle getByText with exact:true
     const textMatch = trimmed.match(AMBIGUOUS_GETBYTEXT);
     if (textMatch) {
         const text = textMatch[2].replace(/\\'/g, "'").replace(/\\"/g, '"');
         try {
-            const exactLocator = page.getByText(text, { exact: true });
+            const exactLocator = root.getByText(text, { exact: true });
             const exactCount = await exactLocator.count();
             if (exactCount === 1) {
                 const escaped = String(text).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
@@ -514,7 +641,7 @@ async function disambiguateSelector(page, selector) {
                 };
             }
 
-            const softLocator = page.getByText(text);
+            const softLocator = root.getByText(text);
             const softCount = await softLocator.count();
             if (softCount === 1) {
                 return {
@@ -534,7 +661,7 @@ async function disambiguateSelector(page, selector) {
         const roleName = roleMatch[2].replace(/\\'/g, "'").replace(/\\"/g, '"');
         try {
             // Try with exact: true using the actual role and name from the selector
-            const roleExactLocator = page.getByRole(actualRole, { name: roleName, exact: true });
+            const roleExactLocator = root.getByRole(actualRole, { name: roleName, exact: true });
             const roleExactCount = await roleExactLocator.count();
             if (roleExactCount === 1) {
                 return {
@@ -544,7 +671,7 @@ async function disambiguateSelector(page, selector) {
             }
 
             // Try without exact using the actual role and name from the selector
-            const roleLocator = page.getByRole(actualRole, { name: roleName });
+            const roleLocator = root.getByRole(actualRole, { name: roleName });
             const roleCount = await roleLocator.count();
             if (roleCount === 1) {
                 return {
@@ -567,17 +694,18 @@ async function disambiguateSelector(page, selector) {
  * elemento. Esto se aplica ANTES de las estrategias de { exact: true } para
  * priorizar atributos estables sobre coincidencia de texto.
  */
-async function findUniqueAttributeSelector(page, locator) {
+async function findUniqueAttributeSelector(page, locator, frameChain) {
     try {
         const count = await locator.count();
         if (count === 0 || count > 20) return null;
 
+        const root = resolveFrameRoot(page, frameChain);
         const handles = await locator.all();
         for (const handle of handles) {
             // data-testid tiene prioridad sobre id
             const testId = await handle.getAttribute('data-testid');
             if (testId) {
-                const testIdCount = await page.locator(`[data-testid="${testId}"]`).count();
+                const testIdCount = await root.locator(`[data-testid="${testId}"]`).count();
                 if (testIdCount === 1) {
                     return `[data-testid="${testId}"]`;
                 }
@@ -585,7 +713,7 @@ async function findUniqueAttributeSelector(page, locator) {
 
             const id = await handle.getAttribute('id');
             if (id) {
-                const idCount = await page.locator(`#${id}`).count();
+                const idCount = await root.locator(`#${id}`).count();
                 if (idCount === 1) {
                     return `#${id}`;
                 }
@@ -597,15 +725,22 @@ async function findUniqueAttributeSelector(page, locator) {
     return null;
 }
 
-async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
+async function resolveTarget({ page, target, scope, timeout = 30000, signal, frameChain }) {
+    const effectiveFrameChain = normalizeFrameChain(frameChain ?? target?.frameChain);
+    // Resolve lazily: most paths build the frame root inside buildPlaywrightLocator
+    // already, and creating a second FrameLocator per resolution is wasteful.
+    const getRoot = () =>
+        effectiveFrameChain.length ? resolveFrameRoot(page, effectiveFrameChain) : page;
+
     if (scope === 'page') {
         return {
-            locator: page.locator('body'),
+            locator: getRoot().locator('body'),
             usedSelector: 'body',
             selectorType: 'page',
             resolution: 'page',
             candidatesTried: [],
             errors: [],
+            frameChain: effectiveFrameChain,
         };
     }
 
@@ -621,20 +756,25 @@ async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
             resolution: 'none',
             candidatesTried: [],
             errors: ['No valid primary selector provided'],
+            frameChain: effectiveFrameChain,
         };
     }
 
     const orderedCandidates = deduplicateCandidates(primary, candidates);
 
     if (orderedCandidates.length <= 1) {
-        const normalized = await normalizeSelectorForDotId(page, primary);
-        const locator = buildPlaywrightLocator(page, normalized);
+        const normalized = await normalizeSelectorForDotId(page, primary, effectiveFrameChain);
+        const locator = buildPlaywrightLocator(page, normalized, effectiveFrameChain);
         const matches = await countMatches(locator);
         if (matches > 1) {
             // Paso 1: intentar encontrar data-testid o id único en los elementos coincidentes
-            const uniqueAttr = await findUniqueAttributeSelector(page, locator);
+            const uniqueAttr = await findUniqueAttributeSelector(
+                page,
+                locator,
+                effectiveFrameChain,
+            );
             if (uniqueAttr) {
-                const uniqueLocator = buildPlaywrightLocator(page, uniqueAttr);
+                const uniqueLocator = buildPlaywrightLocator(page, uniqueAttr, effectiveFrameChain);
                 const uniqueMatches = await countMatches(uniqueLocator);
                 if (uniqueMatches === 1) {
                     return {
@@ -644,12 +784,13 @@ async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
                         resolution: 'primary',
                         candidatesTried: [{ selector: uniqueAttr, status: 'attached' }],
                         errors: [],
+                        frameChain: effectiveFrameChain,
                     };
                 }
             }
 
             // Paso 2: probar { exact: true } en getByText / getByRole
-            const exact = await disambiguateSelector(page, primary);
+            const exact = await disambiguateSelector(page, primary, effectiveFrameChain);
             if (exact) {
                 return {
                     locator: exact.locator,
@@ -658,6 +799,7 @@ async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
                     resolution: 'primary',
                     candidatesTried: [{ selector: exact.selector, status: 'attached' }],
                     errors: [],
+                    frameChain: effectiveFrameChain,
                 };
             }
         }
@@ -668,6 +810,7 @@ async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
             resolution: 'primary',
             candidatesTried: [{ selector: primary, status: 'used' }],
             errors: [],
+            frameChain: effectiveFrameChain,
         };
     }
 
@@ -677,7 +820,7 @@ async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
     let aborted = false;
 
     for (const candidate of orderedCandidates) {
-        const probe = await probeAttached(page, candidate, probeMs, signal);
+        const probe = await probeAttached(page, candidate, probeMs, signal, effectiveFrameChain);
         if (probe.locator) {
             const matches = probe.ambiguous === true ? 2 : await countMatches(probe.locator);
             if (matches > 1) {
@@ -700,6 +843,7 @@ async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
                 resolution: candidate === primary ? 'primary' : 'fallback',
                 candidatesTried,
                 errors,
+                frameChain: effectiveFrameChain,
             };
         }
         candidatesTried.push({ selector: candidate, status: 'not-attached', error: probe.error });
@@ -707,8 +851,8 @@ async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
         if (probe.aborted) aborted = true;
     }
 
-    const normalized = await normalizeSelectorForDotId(page, primary);
-    let locator = buildPlaywrightLocator(page, normalized);
+    const normalized = await normalizeSelectorForDotId(page, primary, effectiveFrameChain);
+    let locator = buildPlaywrightLocator(page, normalized, effectiveFrameChain);
     let usedSelector = primary;
     let effectiveSelectorType = selectorType;
     const matches = await countMatches(locator);
@@ -717,9 +861,9 @@ async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
         let resolved = false;
 
         // Paso 1: intentar encontrar data-testid o id único en los elementos coincidentes
-        const uniqueAttr = await findUniqueAttributeSelector(page, locator);
+        const uniqueAttr = await findUniqueAttributeSelector(page, locator, effectiveFrameChain);
         if (uniqueAttr) {
-            const uniqueLocator = buildPlaywrightLocator(page, uniqueAttr);
+            const uniqueLocator = buildPlaywrightLocator(page, uniqueAttr, effectiveFrameChain);
             if ((await countMatches(uniqueLocator)) === 1) {
                 locator = uniqueLocator;
                 usedSelector = uniqueAttr;
@@ -734,7 +878,7 @@ async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
 
         // Paso 2: probar { exact: true } en getByText / getByRole
         if (!resolved) {
-            const exact = await disambiguateSelector(page, primary);
+            const exact = await disambiguateSelector(page, primary, effectiveFrameChain);
             if (exact) {
                 locator = exact.locator;
                 usedSelector = exact.selector;
@@ -744,16 +888,24 @@ async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
             }
         }
 
-        // Paso 3: fallback determinista por ranking del DOM
+        // Paso 3: fallback determinista por ranking del DOM (scope del frame)
         if (!resolved) {
-            const dom = await page.evaluate(() => document.documentElement.outerHTML);
+            const dom = effectiveFrameChain.length
+                ? await getRoot()
+                      .locator('html')
+                      .evaluate((el) => el.outerHTML)
+                : await page.evaluate(() => document.documentElement.outerHTML);
             const ranked = SelectorRanker.rankCandidates({
                 domSnippet: dom,
                 originalSelector: primary,
             });
             const best = ranked[0];
             if (best && best.confidence > 0 && !best.ambiguity) {
-                const candidateLocator = buildPlaywrightLocator(page, best.selector);
+                const candidateLocator = buildPlaywrightLocator(
+                    page,
+                    best.selector,
+                    effectiveFrameChain,
+                );
                 if ((await countMatches(candidateLocator)) === 1) {
                     locator = candidateLocator;
                     usedSelector = best.selector;
@@ -776,6 +928,7 @@ async function resolveTarget({ page, target, scope, timeout = 30000, signal }) {
         candidatesTried,
         errors,
         aborted,
+        frameChain: effectiveFrameChain,
     };
 }
 
@@ -800,9 +953,24 @@ const SELECTOR_FIELDS_BY_ACTION = {
 
 function resolveSelectors(opts, actionName) {
     const fields = SELECTOR_FIELDS_BY_ACTION[actionName] || [];
-    if (fields.length === 0) return opts;
-
     const resolved = { ...opts };
+
+    // Frame scope is a property of the target, not of the session. Normalize
+    // it here so every handler receives the same canonical string[] shape.
+    if (resolved.frameChain !== undefined || resolved.target?.frameChain !== undefined) {
+        resolved.frameChain = normalizeFrameChain(
+            resolved.frameChain ?? resolved.target?.frameChain,
+        );
+    }
+    if (resolved.target && typeof resolved.target === 'object') {
+        resolved.target = {
+            ...resolved.target,
+            frameChain: normalizeFrameChain(resolved.target.frameChain ?? resolved.frameChain),
+        };
+    }
+
+    if (fields.length === 0) return resolved;
+
     for (const field of fields) {
         if (resolved[field]) {
             resolved[field] = convertPlaywrightLocator(resolved[field]);
@@ -822,10 +990,17 @@ function resolveSelectors(opts, actionName) {
 export {
     extractQuotedValue,
     splitLocatorChain,
+    splitLocatorChainCalls,
     buildChainedLocator,
     buildPlaywrightLocator,
+    buildLocatorFromRoot,
     convertPlaywrightLocator,
     isPlaywrightLocator,
+    normalizeFrameChain,
+    resolveFrameRoot,
+    buildFrameChainExpression,
+    createFrameScopedPage,
+    hasEmbeddedFrameChain,
     normalizeSelectorForDotId,
     SELECTOR_FIELDS_BY_ACTION,
     resolveSelectors,

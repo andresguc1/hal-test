@@ -1,7 +1,9 @@
 // Matches a getBy* locator, whether bare (`getByText('x')`) or namespaced /
 // chained (`page.getByRole(...)`, `page.locator('#x').getByText('y')`).
+// `frameLocator(...)` chains are also Playwright locators, including when the
+// frame-scoped element is a CSS locator (`page.frameLocator('#a').locator('.x')`).
 const PLAYWRIGHT_LOCATOR_RE =
-  /(?:^|\.)\s*getBy(?:Role|Text|Label|TestId|Placeholder|AltText|Title)\s*\(/i;
+  /(?:^|\.)\s*(?:frameLocator|getBy(?:Role|Text|Label|TestId|Placeholder|AltText|Title))\s*\(/i;
 
 export function isPlaywrightLocator(selector) {
   return (

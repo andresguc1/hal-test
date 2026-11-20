@@ -1,7 +1,36 @@
 /**
  * Mapper for user interactions.
  */
-import { escapeForTemplateLiteral, escapeForDoubleQuotes } from '../core/escapeUtils.js';
+import {
+    escapeForTemplateLiteral,
+    escapeForDoubleQuotes,
+    escapeForSingleQuotes,
+} from '../core/escapeUtils.js';
+
+function hasFrameChain(params) {
+    return Array.isArray(params.frameChain) && params.frameChain.length > 0;
+}
+
+/**
+ * Renders a target as an executable Playwright locator expression. When a
+ * frameChain is present the iframe hosts become `page.frameLocator('…')` calls
+ * and the element selector is appended; a bare `page.getBy*` is reduced to
+ * `getBy*` so it is called on the frame locator instead. Without a frameChain
+ * the selector is returned untouched, keeping generated code identical.
+ */
+function buildLocatorExpression(params, escape = escapeForSingleQuotes) {
+    const frameChain = params.frameChain;
+    if (!Array.isArray(frameChain) || frameChain.length === 0) return params.selector || '';
+
+    const frames = frameChain.map((frame) => `frameLocator('${escape(String(frame))}')`).join('.');
+    let element = String(params.selector || '').trim();
+    if (element.startsWith('page.')) element = element.slice(5);
+    // A raw CSS/XPath selector is not a callable Playwright locator chain.
+    if (!/^(getBy[A-Z]\w*|locator|filter|frameLocator|nth|first|last|or|and)\s*\(/.test(element)) {
+        element = `locator('${escape(element)}')`;
+    }
+    return `page.${frames}.${element}`;
+}
 
 // ---------------------------------------------------------------------------
 // Advanced click generation: clickType (left/right/middle/double) plus
@@ -40,6 +69,8 @@ function buildClickCode(params, lang, framework) {
     const clickType = resolveClickType(params);
     const item = String(params.contextMenuItem || '').trim();
     const clickOutside = params.clickOutside === true;
+    const frameAware = hasFrameChain(params);
+    const frameTarget = frameAware ? buildLocatorExpression(params) : null;
 
     const isTplLang = l === 'javascript' || l === 'typescript';
     const escape = (v) =>
@@ -137,10 +168,21 @@ function buildClickCode(params, lang, framework) {
         else base = `await page.ClickAsync("${s}");`;
     } else {
         // javascript / typescript
-        if (clickType === 'double') base = `await page.dblclick(\`${s}\`);`;
-        else if (clickType === 'right') base = `await page.click(\`${s}\`, { button: 'right' });`;
-        else if (clickType === 'middle') base = `await page.click(\`${s}\`, { button: 'middle' });`;
-        else base = `await page.click(\`${s}\`);`;
+        if (frameAware) {
+            if (clickType === 'double') base = `await ${frameTarget}.dblclick();`;
+            else if (clickType === 'right')
+                base = `await ${frameTarget}.click({ button: 'right' });`;
+            else if (clickType === 'middle')
+                base = `await ${frameTarget}.click({ button: 'middle' });`;
+            else base = `await ${frameTarget}.click();`;
+        } else {
+            if (clickType === 'double') base = `await page.dblclick(\`${s}\`);`;
+            else if (clickType === 'right')
+                base = `await page.click(\`${s}\`, { button: 'right' });`;
+            else if (clickType === 'middle')
+                base = `await page.click(\`${s}\`, { button: 'middle' });`;
+            else base = `await page.click(\`${s}\`);`;
+        }
     }
 
     const parts = [base];
@@ -218,6 +260,8 @@ function buildMouseMoveCode(params, lang, framework) {
 
     const mode = String(params.targetMode || 'viewport_absolute');
     const selector = params.selector || '';
+    const frameAware = isTplLang && hasFrameChain(params);
+    const frameTarget = frameAware ? buildLocatorExpression(params) : null;
     // Default to 12 to match the runtime default in the handler, so an exported
     // test moves the pointer the same way the flow did inside HalTest. Clamped
     // to the same 200 ceiling the body schema enforces.
@@ -310,8 +354,9 @@ function buildMouseMoveCode(params, lang, framework) {
         const dx = n(params.offsetX);
         const dy = n(params.offsetY);
         if (isTplLang) {
+            const boxTarget = frameTarget || `page.locator(\`${s}\`)`;
             return (
-                `const __mmBox = await page.locator(\`${s}\`).boundingBox();\n        ` +
+                `const __mmBox = await ${boxTarget}.boundingBox();\n        ` +
                 `if (__mmBox) await page.mouse.move(Math.round(__mmBox.x + ${dx}), Math.round(__mmBox.y + ${dy}), { steps: ${steps} });`
             );
         }
@@ -338,14 +383,14 @@ function buildMouseMoveCode(params, lang, framework) {
         // Two statements on purpose: enter, then leave. The generated code must
         // reproduce the two-phase contract or it will not fire mouseleave.
         const hover = isTplLang
-            ? `await page.locator(\`${s}\`).hover();`
+            ? `await ${frameTarget || `page.locator(\`${s}\`)`}.hover();`
             : l === 'python'
               ? `await page.locator("${s}").hover()`
               : l === 'java'
                 ? `page.locator("${s}").hover();`
                 : `await page.Locator("${s}").HoverAsync();`;
         const sel = isTplLang ? `\`${s}\`` : l === 'python' ? `"${s}"` : `"${s}"`;
-        const away = buildEscapeCode(l, steps, exitDirection, sel);
+        const away = buildEscapeCode(l, steps, exitDirection, sel, frameTarget);
         // Newline, not a space: Python's hover() has no statement terminator,
         // so a space-separated join would produce invalid syntax.
         return `${hover}\n        ${away}`;
@@ -353,8 +398,9 @@ function buildMouseMoveCode(params, lang, framework) {
 
     // element_center — the box centre is resolved from the DOM.
     if (isTplLang) {
+        const boxTarget = frameTarget || `page.locator(\`${s}\`)`;
         return (
-            `const __mmBox = await page.locator(\`${s}\`).boundingBox();\n        ` +
+            `const __mmBox = await ${boxTarget}.boundingBox();\n        ` +
             `if (__mmBox) await page.mouse.move(Math.round(__mmBox.x + __mmBox.width / 2), Math.round(__mmBox.y + __mmBox.height / 2), { steps: ${steps} });`
         );
     }
@@ -383,7 +429,7 @@ function buildMouseMoveCode(params, lang, framework) {
  *
  * `sel` is the already-escaped selector literal, quoted per language.
  */
-function buildEscapeCode(l, steps, exitDirection, sel) {
+function buildEscapeCode(l, steps, exitDirection, sel, target = null) {
     const margin = 8;
     if (l === 'python') {
         return (
@@ -404,7 +450,7 @@ function buildEscapeCode(l, steps, exitDirection, sel) {
         );
     }
     return (
-        `const away = await page.locator(${sel}).boundingBox(); ` +
+        `const away = await ${target || `page.locator(${sel})`}.boundingBox(); ` +
         `if (away) await page.mouse.move(Math.round(away.x + away.width / 2), ${escapeOffsetJs(exitDirection, margin)}, { steps: ${steps} });`
     );
 }
@@ -584,11 +630,20 @@ export const InteractionMapper = {
                     params.timeout !== undefined && Number(params.timeout) > 0
                         ? `, { timeout: ${Number(params.timeout)} }`
                         : '';
+                const frameAware = hasFrameChain(params);
+                const frameTarget = frameAware ? buildLocatorExpression(params) : null;
+                const timeoutArgs = timeoutOpt ? timeoutOpt.slice(2) : '';
                 return {
                     click: clickCode.slice(0, -1) + timeoutOpt + ';',
-                    type_text: `await page.fill(\`${s}\`, \`${t}\`${timeoutOpt});`,
-                    type: `await page.fill(\`${s}\`, \`${t}\`${timeoutOpt});`,
-                    hover: `await page.hover(\`${s}\`${timeoutOpt});`,
+                    type_text: frameAware
+                        ? `await ${frameTarget}.fill(\`${t}\`${timeoutOpt});`
+                        : `await page.fill(\`${s}\`, \`${t}\`${timeoutOpt});`,
+                    type: frameAware
+                        ? `await ${frameTarget}.fill(\`${t}\`${timeoutOpt});`
+                        : `await page.fill(\`${s}\`, \`${t}\`${timeoutOpt});`,
+                    hover: frameAware
+                        ? `await ${frameTarget}.hover(${timeoutArgs});`
+                        : `await page.hover(\`${s}\`${timeoutOpt});`,
                     scroll: `await page.mouse.wheel(${params.deltaX || 0}, ${params.deltaY || 500}${timeoutOpt});`,
                     press_key: `await page.keyboard.press(\`${params.key || ''}\`${timeoutOpt});`,
                 }[params.actionType || params.type];

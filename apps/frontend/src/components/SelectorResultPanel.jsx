@@ -156,6 +156,11 @@ export const SelectorResultPanel = ({ selectorMeta, onApplyAlternative }) => {
   const alternativeCount = candidates.length - 1;
   const isAmbiguous = selectorMeta.ambiguous || false;
   const isCardinality = selectorMeta.cardinality || false;
+  const frameChain = Array.isArray(selectorMeta.frameChain)
+    ? selectorMeta.frameChain
+    : [];
+  const frameChainLabel = t("picker.in_iframe", "En iframe");
+  const frameChainFull = `${frameChainLabel}: ${frameChain.join(" › ")}`;
 
   return (
     <div className="mt-1.5 rounded-lg border border-indigo-500/20 bg-indigo-500/5 overflow-hidden text-xs">
@@ -179,6 +184,14 @@ export const SelectorResultPanel = ({ selectorMeta, onApplyAlternative }) => {
           <span className="text-slate-500 font-mono shrink-0">
             &middot; {typeLabel}
           </span>
+          {frameChain.length > 0 && (
+            <span
+              className="text-[9px] text-slate-400 bg-slate-500/10 border border-slate-500/20 rounded-full px-1.5 py-px shrink-0 max-w-[100px] truncate"
+              title={frameChainFull}
+            >
+              {frameChainFull}
+            </span>
+          )}
           {isAmbiguous && (
             <span className="text-[9px] text-amber-400 shrink-0 flex items-center gap-0.5">
               {isCardinality ? (

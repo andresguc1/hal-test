@@ -7,8 +7,44 @@ import { isPlaywrightLocator } from '../core/selector-utils.js';
  * The client-side code injected into the browser.
  * This runs in the context of the Web Page, NOT Node.js.
  */
-const injectInspectorUI = () => {
+const injectInspectorUI = ({ frameChain = [], frameId = 'main' } = {}) => {
     const HIGHLIGHT_ID = 'haltest-inspector-highlight';
+
+    // The same script is injected into every frame. `frameChain` is computed by
+    // the Node side from Playwright's frame tree (the parent can see a
+    // cross-origin <iframe> element even when its document is inaccessible),
+    // so frame JS never has to derive its own cross-origin path.
+    function framePrefix(chain) {
+        if (!Array.isArray(chain) || !chain.length) return 'page';
+        return `page${chain
+            .map((host) => `.frameLocator('${escapeSelectorValue(host)}')`)
+            .join('')}`;
+    }
+
+    function quoteExpression(value) {
+        return `'${String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+    }
+
+    // Qualify a frame-local locator with its frame chain. Candidates stay
+    // frame-relative inside generateSelector() and are qualified only here,
+    // right before emission, so uniqueness checks remain scoped to the frame.
+    function qualifySelector(selector, chain) {
+        if (!Array.isArray(chain) || !chain.length) return selector;
+        const value = String(selector || '')
+            .trim()
+            .replace(/^page\./, '');
+        const prefix = framePrefix(chain);
+        if (
+            /^getBy/i.test(value) ||
+            /^locator\(/.test(value) ||
+            /^\/\//.test(value) ||
+            /^\.\.\//.test(value) ||
+            /^\(?\/\//.test(value)
+        ) {
+            return `${prefix}.${value}`;
+        }
+        return `${prefix}.locator(${quoteExpression(value)})`;
+    }
 
     const IMPLICIT_ROLE_MAP = {
         BUTTON: 'button',
@@ -900,6 +936,13 @@ const injectInspectorUI = () => {
         const result = generateSelector(el);
         console.log('[HaltestInspector] Selection result:', result);
 
+        const qualifiedCandidates = {};
+        for (const [key, value] of Object.entries(result.all || {})) {
+            qualifiedCandidates[key] =
+                typeof value === 'string' ? qualifySelector(value, frameChain) : value;
+        }
+        const qualifiedBest = qualifySelector(result.best, frameChain);
+
         const pickId = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
         const semanticContext = {
@@ -928,10 +971,12 @@ const injectInspectorUI = () => {
             console.log('[HaltestInspector] Sending to backend via window.onElementSelected...');
             window.onElementSelected({
                 pickId,
-                selector: result.best,
+                selector: qualifiedBest,
                 selectorType: result.type,
-                candidates: result.all,
+                candidates: qualifiedCandidates,
                 strategy: result.type,
+                frameChain: Array.isArray(frameChain) ? frameChain : [],
+                frameId,
                 htmlContext: el.innerText ? el.innerText.trim().substring(0, 400) : null,
                 semanticContext,
                 ambiguous: result.ambiguous || false,
@@ -959,6 +1004,112 @@ const injectInspectorUI = () => {
 
     window.__haltestInspectorCleanup = cleanup;
 };
+
+// Walks the DOM of a parent frame and describes every host <iframe>, including
+// hosts inside open shadow roots. Playwright CSS pierces open shadow roots, so
+// `#host iframe` is a valid frameLocator target for the shadow case.
+function collectHostIframesScript() {
+    const result = [];
+    const escapeAttr = (value) => String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+
+    const hostSelector = (el) => {
+        if (el.id) return `#${CSS.escape(el.id)}`;
+        const name = el.getAttribute('name');
+        if (name) return `iframe[name="${escapeAttr(name)}"]`;
+        const title = el.getAttribute('title');
+        if (title) return `iframe[title="${escapeAttr(title)}"]`;
+        const src = el.getAttribute('src');
+        if (src) return `iframe[src*="${escapeAttr(src.split('?')[0])}"]`;
+        return 'iframe';
+    };
+
+    const visit = (root, prefix) => {
+        Array.from(root.querySelectorAll('iframe, frame')).forEach((el, index) => {
+            result.push({
+                selector: `${prefix}${hostSelector(el)}`.trim(),
+                name: el.getAttribute('name') || '',
+                src: el.getAttribute('src') || '',
+                srcdoc: el.getAttribute('srcdoc') || '',
+                title: el.getAttribute('title') || '',
+                index,
+            });
+        });
+        Array.from(root.querySelectorAll('*')).forEach((host) => {
+            if (host.shadowRoot) {
+                const hostPrefix = `${prefix}${
+                    host.id ? `#${CSS.escape(host.id)}` : host.tagName.toLowerCase()
+                } `;
+                visit(host.shadowRoot, hostPrefix);
+            }
+        });
+    };
+
+    visit(document, '');
+    return result;
+}
+
+function absoluteUrl(src, baseUrl) {
+    try {
+        return new URL(src, baseUrl).href;
+    } catch {
+        return src;
+    }
+}
+
+function matchHostIframe(hosts, frame, parentUrl) {
+    const name = frame.name();
+    const url = frame.url();
+    let match = name ? hosts.find((h) => h.name === name) : null;
+
+    if (!match && url && url !== 'about:blank' && url !== 'about:srcdoc') {
+        const exact = hosts.find((h) => h.src && absoluteUrl(h.src, parentUrl) === url);
+        match =
+            exact ||
+            hosts.find((h) => {
+                if (!h.src) return false;
+                const base = absoluteUrl(h.src, parentUrl).split('?')[0];
+                return base && url.startsWith(base);
+            });
+    }
+    if (!match && url === 'about:srcdoc') match = hosts.find((h) => h.srcdoc);
+    if (!match) match = hosts.find((h) => h.selector.includes('iframe'));
+    return match || { selector: 'iframe' };
+}
+
+async function collectFrameTargets(page) {
+    const targets = [{ frame: page.mainFrame(), frameChain: [] }];
+
+    const walk = async (parentFrame, parentChain) => {
+        const children = parentFrame.childFrames();
+        if (!children.length) return;
+        const hosts = await parentFrame.evaluate(collectHostIframesScript).catch(() => []);
+        const parentUrl = parentFrame.url();
+        for (const child of children) {
+            const host = matchHostIframe(hosts, child, parentUrl);
+            const frameChain = [...parentChain, host.selector];
+            targets.push({ frame: child, frameChain });
+            await walk(child, frameChain);
+        }
+    };
+
+    await walk(page.mainFrame(), []);
+    return targets;
+}
+
+async function injectIntoAllFrames(page) {
+    if (!page.__halIsPicking) return;
+    const targets = await collectFrameTargets(page);
+    for (const { frame, frameChain } of targets) {
+        try {
+            await frame.evaluate(injectInspectorUI, {
+                frameChain,
+                frameId: frameChain.length ? frameChain.join(' > ') : 'main',
+            });
+        } catch (err) {
+            console.warn('[Inspector] Frame injection failed:', frameChain, err.message);
+        }
+    }
+}
 
 export async function startInspector(page) {
     if (!page || page.isClosed()) {
@@ -1048,37 +1199,34 @@ export async function startInspector(page) {
 
     if (!page.__halInspectorListenerAdded) {
         page.__halInspectorListenerAdded = true;
-
-        page.on('domcontentloaded', async () => {
-            if (page.__halIsPicking) {
-                console.log('[Inspector] Navigation detected. Re-injecting inspector UI...');
-                try {
-                    await page.evaluate(injectInspectorUI);
-                    console.log('[Inspector] Re-injection successful.');
-                } catch (err) {
-                    console.warn('[Inspector] Re-injection failed:', err.message);
-                }
-            }
-        });
+        const reinject = async (reason) => {
+            if (!page.__halIsPicking) return;
+            console.log(`[Inspector] ${reason}. Re-injecting inspector UI...`);
+            await injectIntoAllFrames(page);
+        };
+        page.on('domcontentloaded', () => reinject('Navigation detected'));
+        page.on('framenavigated', () => reinject('Frame navigation detected'));
     }
 
     page.__halIsPicking = true;
-    await page.evaluate(injectInspectorUI);
+    await injectIntoAllFrames(page);
 }
 
 export async function stopInspector(page) {
     if (!page || page.isClosed()) return;
 
-    try {
-        page.__halIsPicking = false;
+    page.__halIsPicking = false;
 
-        await page.evaluate(() => {
-            if (window.__haltestInspectorCleanup) {
-                window.__haltestInspectorCleanup();
-            }
-        });
-        console.log('[Inspector] Stopped inspection mode.');
-    } catch (error) {
-        console.warn('[Inspector] Error stopping inspector:', error.message);
+    for (const frame of page.frames()) {
+        try {
+            await frame.evaluate(() => {
+                if (window.__haltestInspectorCleanup) {
+                    window.__haltestInspectorCleanup();
+                }
+            });
+        } catch (error) {
+            console.warn('[Inspector] Error stopping inspector in frame:', error.message);
+        }
     }
+    console.log('[Inspector] Stopped inspection mode.');
 }

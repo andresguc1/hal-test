@@ -16,7 +16,7 @@ const click = (req, res) =>
         // Use resolveTarget to properly prioritize Playwright locators from candidates
         const { locator, resolution } = await resolveTarget({
             page,
-            target: { selector, candidates: opts.candidates },
+            target: { selector, candidates: opts.candidates, frameChain: opts.frameChain },
             scope: 'element',
             timeout,
             signal: req.signal,

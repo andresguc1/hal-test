@@ -304,6 +304,9 @@ export const useElementPicker = ({
         }
 
         const trimmedSelector = finalSelector.trim();
+        const frameChain = Array.isArray(data.frameChain)
+          ? data.frameChain
+          : [];
 
         // The backend flags a pick as ambiguous either on the result or on the
         // candidates map (e.g. a non-unique getByText that it replaced with a
@@ -347,6 +350,13 @@ export const useElementPicker = ({
               currentConfig,
               targetField,
               trimmedSelector,
+            );
+            updatedConfig = setNestedValue(
+              updatedConfig,
+              targetParentPath
+                ? `${targetParentPath}.frameChain`
+                : "frameChain",
+              frameChain,
             );
 
             if (
@@ -393,6 +403,7 @@ export const useElementPicker = ({
                   ambiguous: data.ambiguous || false,
                   cardinality: data.cardinality || false,
                   contextChain: data.contextChain || null,
+                  frameChain,
                 },
               },
             };
@@ -469,6 +480,12 @@ export const useElementPicker = ({
             const currentSelector = currentConfig[targetField];
             const meta = node.data?.selectorMeta || {};
             const originalSelector = meta.originalSelector;
+            const frameChain =
+              Array.isArray(data.frameChain) && data.frameChain.length > 0
+                ? data.frameChain
+                : Array.isArray(meta.frameChain)
+                  ? meta.frameChain
+                  : [];
 
             if (
               originalSelector !== undefined &&
@@ -496,7 +513,13 @@ export const useElementPicker = ({
               ? targetField.substring(0, targetField.lastIndexOf("."))
               : "";
 
-            let finalConfig = updatedConfig;
+            let finalConfig = setNestedValue(
+              updatedConfig,
+              targetParentPath
+                ? `${targetParentPath}.frameChain`
+                : "frameChain",
+              frameChain,
+            );
             if (
               targetParentPath &&
               data.candidates &&
@@ -532,6 +555,7 @@ export const useElementPicker = ({
               reasoning: data.reasoning,
               originalSelector: meta.originalSelector || data.originalSelector,
               sanitizedSelector,
+              frameChain,
             };
 
             return {

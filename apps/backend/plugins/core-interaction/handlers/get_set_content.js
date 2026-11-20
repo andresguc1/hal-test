@@ -1,4 +1,5 @@
 import { executePlaywrightAction } from '../../../core/ActionExecutor.js';
+import { buildPlaywrightLocator } from '../../../core/selector-utils.js';
 import { normalizeTimeout, playTimeout } from '../../../core/timeout-utils.js';
 
 const getSetContent = (req, res) =>
@@ -15,22 +16,23 @@ const getSetContent = (req, res) =>
 
         if (!selector) throw new Error(req.t('errors.selector_required'));
 
-        await page.waitForSelector(selector, { state: 'attached', ...playTimeout(timeout) });
-        const element = await page.$(selector);
-        if (!element) {
+        const runOptions = playTimeout(timeout);
+        const locator = buildPlaywrightLocator(page, selector, opts.frameChain);
+        await locator.waitFor({ state: 'attached', ...runOptions });
+        if ((await locator.count()) === 0) {
             throw new Error(req.t('errors.element_not_found', { selector }));
         }
 
         let result;
         if (action === 'get') {
             if (contentType === 'text') {
-                result = await element.innerText();
+                result = await locator.innerText(runOptions);
             } else if (contentType === 'html') {
-                result = await element.innerHTML();
+                result = await locator.innerHTML(runOptions);
             } else if (contentType === 'value') {
-                result = await element.inputValue();
+                result = await locator.inputValue(runOptions);
             } else if (contentType === 'attribute' && attribute) {
-                result = await element.getAttribute(attribute);
+                result = await locator.getAttribute(attribute, runOptions);
             } else {
                 throw new Error(req.t('errors.invalid_content_type', { contentType }));
             }
@@ -40,17 +42,17 @@ const getSetContent = (req, res) =>
             }
 
             if (contentType === 'text') {
-                await element.fill('');
-                await element.type(value);
+                await locator.fill('', runOptions);
+                await locator.type(value, runOptions);
             } else if (contentType === 'html') {
-                await element.evaluate((el, val) => (el.innerHTML = val), value);
+                await locator.evaluate((el, val) => (el.innerHTML = val), value);
             } else if (contentType === 'value') {
                 if (clearBeforeSet) {
-                    await element.fill('');
+                    await locator.fill('', runOptions);
                 }
-                await element.type(value);
+                await locator.type(value, runOptions);
             } else if (contentType === 'attribute' && attribute) {
-                await element.evaluate((el, { attr, val }) => el.setAttribute(attr, val), {
+                await locator.evaluate((el, { attr, val }) => el.setAttribute(attr, val), {
                     attr: attribute,
                     val: value,
                 });

@@ -1,5 +1,10 @@
 import { browserService } from '../services/browser.service.js';
 import { startInspector, stopInspector } from '../services/inspector.service.js';
+import {
+    hasEmbeddedFrameChain,
+    resolveFrameRoot,
+    splitLocatorChainCalls,
+} from '../core/selector-utils.js';
 
 /* global document */
 
@@ -163,6 +168,32 @@ export const stopInspectorAction = async (req, res) => {
     }
 };
 
+// SmartPicker emits frame-qualified selectors, e.g.
+// `page.frameLocator('#a').locator('.btn')`. Split the frame part from the
+// element part so the DOM probe can run inside the target frame.
+function splitEmbeddedFrameChain(selector) {
+    if (!hasEmbeddedFrameChain(selector)) return { frameChain: [], elementSelector: selector };
+
+    const frameChain = [];
+    const elementParts = [];
+    for (const part of splitLocatorChainCalls(selector)) {
+        const match = part.match(/^frameLocator\s*\((.*)\)$/i);
+        if (match) {
+            const raw = match[1].trim();
+            frameChain.push(
+                raw.length >= 2 &&
+                    ((raw[0] === "'" && raw.at(-1) === "'") ||
+                        (raw[0] === '"' && raw.at(-1) === '"'))
+                    ? raw.slice(1, -1)
+                    : raw,
+            );
+        } else {
+            elementParts.push(part);
+        }
+    }
+    return { frameChain, elementSelector: elementParts.join('.') };
+}
+
 export const countSelectorMatchesAction = async (req, res) => {
     try {
         const { browserId, selector } = req.body;
@@ -201,10 +232,21 @@ export const countSelectorMatchesAction = async (req, res) => {
             });
         }
 
-        const result = await page.evaluate((sel) => {
+        // Explicit `frameChain` from the client wins; otherwise derive it from
+        // the embedded `frameLocator(...)` chain in the selector itself.
+        const embedded = splitEmbeddedFrameChain(selector);
+        const frameChain = embedded.frameChain.length
+            ? embedded.frameChain
+            : Array.isArray(req.body.frameChain)
+              ? req.body.frameChain
+              : [];
+        const elementSelector = embedded.frameChain.length ? embedded.elementSelector : selector;
+        const frameRoot = resolveFrameRoot(page, frameChain);
+
+        const result = await frameRoot.locator('html').evaluate((sel) => {
             try {
                 const isPlaywrightLocator =
-                    /^(getByTestId|getByLabel|getByRole|getByText|getByPlaceholder|getByAltText|getByTitle)\s*\(/i.test(
+                    /^(?:page\.)?(?:frameLocator\s*\([^)]*\)\.)?(getByTestId|getByLabel|getByRole|getByText|getByPlaceholder|getByAltText|getByTitle)\s*\(/i.test(
                         sel,
                     );
 
@@ -227,12 +269,13 @@ export const countSelectorMatchesAction = async (req, res) => {
             } catch (e) {
                 return { count: -1, error: e.message };
             }
-        }, selector);
+        }, elementSelector);
 
         return res.status(200).json({
             success: true,
             data: {
                 selector,
+                frameChain,
                 matchCount: result.count,
                 matches: result.matches || [],
                 isPlaywrightLocator: result.isPlaywrightLocator || false,
