@@ -1,23 +1,28 @@
 'use strict';
 
 /**
- * Add `type` column to Edges table.
- * 1. Add the column if it doesn't exist (SQLite compatible ALTER TABLE)
- * 2. Backfill existing rows with 'custom' (redundant with default, but safe)
+ * Ensure `Edges.type` exists and is backfilled.
+ *
+ * New databases already get the column from 20260913000001, so adding it again
+ * fails with `duplicate column name: type`. describeTable works on both SQLite
+ * and Postgres, making this migration safe to run on either.
  */
 
 export default {
     async up(queryInterface) {
-        await queryInterface.sequelize.query(
-            'ALTER TABLE "Edges" ADD COLUMN "type" TEXT NOT NULL DEFAULT \'custom\'',
-        );
+        const columns = await queryInterface.describeTable('Edges');
+        if (!columns.type) {
+            await queryInterface.sequelize.query(
+                'ALTER TABLE "Edges" ADD COLUMN "type" TEXT NOT NULL DEFAULT \'custom\'',
+            );
+        }
         await queryInterface.sequelize.query(
             'UPDATE "Edges" SET "type" = \'custom\' WHERE "type" IS NULL',
         );
-        console.log('✅ Migration 20261021000001: Edge type column added and backfilled');
+        console.log('✅ Migration 20261021000001: Edge type column ensured and backfilled');
     },
 
-    async down(queryInterface) {
-        await queryInterface.sequelize.query('UPDATE "Edges" SET "type" = NULL');
+    async down() {
+        // `Edges.type` predates this migration, so there is nothing to drop.
     },
 };
