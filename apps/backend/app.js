@@ -22,6 +22,21 @@ migrateStorageIfNecessary();
 import { init as initSocket } from './socket.js';
 import { yjsServer } from './services/collaboration/YjsServer.js';
 
+// Check if TollAI is disabled via env var
+const TOLLAI_DISABLED = process.env.TOLLAI_DISABLED === 'true';
+
+let createToll;
+let CLIENT_SOURCE;
+let tollaiExpressMiddleware;
+
+// When TollAI is disabled, set up mocks so the rest of the code doesn't crash
+if (TOLLAI_DISABLED) {
+    createToll = () => ({ mode: 'api', protect: [], exclude: [], clientSource: undefined });
+    CLIENT_SOURCE = undefined;
+    tollaiExpressMiddleware = undefined;
+    console.log('[TollAI] Disabled via TOLLAI_DISABLED env var — skipping TollAI initialization');
+}
+
 // Express Modules and Middlewares
 import { apiLimiter, helmetMiddleware } from './middlewares/security.js';
 import { developmentLogger, productionLogger, createRequestLogger } from './middlewares/logger.js';
@@ -29,9 +44,6 @@ import errorHandler from './middlewares/errorHandler.js';
 import i18n, { middleware as i18nMiddleware } from './config/i18n.js';
 import { authenticated } from './middlewares/auth.middleware.js';
 import cookieParser from 'cookie-parser';
-import { createToll } from 'tollai';
-import { CLIENT_SOURCE } from 'tollai/client';
-import { tollaiMiddleware as tollaiExpressMiddleware } from 'tollai/express';
 
 // Swagger Documentation
 import swaggerUi from 'swagger-ui-express';
@@ -71,29 +83,35 @@ app.use(helmetMiddleware);
 app.use(cookieParser());
 app.use(i18nMiddleware.handle(i18n));
 
-// Create TollAI instance
-// mode 'api' tolls only the paths matched by `protect`; the /tollai/* protocol
-// endpoints (challenge, verify, dwell, client.js, status) bypass policy and are
-// always reachable.
-const toll = createToll({
-    mode: 'api',
-    protect: ['/', '/blog/**', '/docs/**'],
-    exclude: ['/api/**', '/storage/**', '/app/**'],
-    clientSource: CLIENT_SOURCE,
-    secret: process.env.TOLLAI_SECRET,
-    powDifficulty: Number(process.env.TOLLAI_POW_DIFFICULTY) || 12,
-    powTTL: 30000,
-    sessionTTL: 900000,
-    cookieName: 'tollai_session',
-    secure: process.env.NODE_ENV === 'production',
-    minDwellMs: Number(process.env.TOLLAI_MIN_DWELL_MS) || 1500,
-    minResponseTime: 1500,
-    challengeTTL: 60000,
-    rateWindowMs: 10000,
-    rateLimit: 30,
-    maxSessions: 10000,
-    clientPath: '/tollai/client.js',
-});
+// Create TollAI instance (conditional — skipped when TOLLAI_DISABLED)
+let toll;
+if (TOLLAI_DISABLED) {
+    console.log('[TollAI] Skipping TollAI instance creation (disabled)');
+    toll = null;
+} else {
+    // mode 'api' tolls only the paths matched by `protect`; the /tollai/* protocol
+    // endpoints (challenge, verify, dwell, client.js, status) bypass policy and are
+    // always reachable.
+    toll = createToll({
+        mode: 'api',
+        protect: ['/', '/blog/**', '/docs/**'],
+        exclude: ['/api/**', '/storage/**', '/app/**'],
+        clientSource: CLIENT_SOURCE,
+        secret: process.env.TOLLAI_SECRET,
+        powDifficulty: Number(process.env.TOLLAI_POW_DIFFICULTY) || 12,
+        powTTL: 30000,
+        sessionTTL: 900000,
+        cookieName: 'tollai_session',
+        secure: process.env.NODE_ENV === 'production',
+        minDwellMs: Number(process.env.TOLLAI_MIN_DWELL_MS) || 1500,
+        minResponseTime: 1500,
+        challengeTTL: 60000,
+        rateWindowMs: 10000,
+        rateLimit: 30,
+        maxSessions: 10000,
+        clientPath: '/tollai/client.js',
+    });
+}
 
 const getAllowedOrigins = () => {
     const envOrigins = process.env.ALLOWED_ORIGINS;
@@ -438,10 +456,15 @@ app.get(/\/app($|\/.*)/, (req, res, next) => {
 });
 
 // 2. Serve Landing Page - PROTECTED by TollAI (INVISIBLE on /, standard on /blog, /docs)
-const tollaiProtected = tollaiExpressMiddleware(toll);
+// Skip TollAI middleware when disabled
+const tollaiProtected = TOLLAI_DISABLED
+    ? (req, res, next) => next()
+    : tollaiExpressMiddleware(toll);
 
 // Protocol endpoints (/tollai/*) must be handled by tollai middleware globally
-app.use('/tollai', tollaiProtected);
+if (!TOLLAI_DISABLED) {
+    app.use('/tollai', tollaiProtected);
+}
 
 // Invisible TollAI protection for root "/" — no UI, no shell
 async function invisibleTollaiProtection(req, res, next) {
@@ -492,10 +515,10 @@ establish().then(function(){location.reload();}).catch(function(){location.reloa
 </body></html>`);
 }
 
-// Protect root "/" with INVISIBLE TollAI
+// Protect root "/" — use TollAI protection only when enabled
 app.get(
     '/',
-    invisibleTollaiProtection,
+    TOLLAI_DISABLED ? (req, res, next) => next() : invisibleTollaiProtection,
     express.static(path.join(PUBLIC_DIR, 'web')),
     (req, res, next) => {
         res.sendFile(path.join(PUBLIC_DIR, 'web', 'index.html'), (err) => {
