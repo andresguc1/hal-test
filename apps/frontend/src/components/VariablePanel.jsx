@@ -21,6 +21,7 @@ import {
   ArrowRightLeft,
 } from "lucide-react";
 import { motion as Motion } from "framer-motion";
+import { deriveFlowVariableEntries } from "./hooks/variablePanelEntries";
 
 // Max characters to display before truncating
 const MAX_DISPLAY_LENGTH = 200;
@@ -117,6 +118,14 @@ const VariableCard = ({
           {source === "node" && (
             <span className="text-[8px] text-slate-600 bg-slate-800 px-1 py-0.5 rounded font-bold uppercase shrink-0">
               📄 node
+            </span>
+          )}
+          {source === "declared" && (
+            <span
+              className="text-[8px] text-emerald-400/80 bg-emerald-500/10 border border-emerald-500/25 px-1 py-0.5 rounded font-bold uppercase shrink-0"
+              title="A node writes this variable when the flow runs"
+            >
+              ⚙ declared
             </span>
           )}
           {source === "runtime" && (
@@ -254,30 +263,10 @@ export default function VariablePanel({
 
   // ─── Flow Variables: Derived from Canvas Nodes (Reactive) ────────────────
 
-  const flowVariableEntries = useMemo(() => {
-    const entries = [];
-    if (!nodes || !Array.isArray(nodes)) return entries;
-
-    nodes.forEach((node) => {
-      if (
-        (node.type === "variable" || node.data?.type === "variable") &&
-        node.data?.configuration
-      ) {
-        const config = node.data.configuration;
-        const scope = config.scope || "flow";
-        if (scope === "flow" && config.name) {
-          entries.push({
-            key: config.name,
-            value: config.value ?? "",
-            nodeId: node.id,
-            source: "node",
-          });
-        }
-      }
-    });
-
-    return entries;
-  }, [nodes]);
+  const flowVariableEntries = useMemo(
+    () => deriveFlowVariableEntries(nodes),
+    [nodes],
+  );
 
   const flowVariablesMap = useMemo(() => {
     const map = {};
@@ -453,6 +442,7 @@ export default function VariablePanel({
         key: e.key,
         value: e.value,
         source: e.source,
+        declared: e.declared,
       }));
     }
     if (activeTab === "global") {
@@ -723,7 +713,7 @@ export default function VariablePanel({
                     {searchQuery
                       ? "No variables in this scope match your filter."
                       : activeTab === "flow"
-                        ? "No variable nodes in this flow. Add a Variable node to the canvas."
+                        ? "No flow variables yet. Add a Variable node, or a step that saves to a variable."
                         : activeTab === "global"
                           ? "No global variables set. Click + to create one."
                           : "No variables captured from execution yet. Run the flow to see outputs."}
@@ -747,25 +737,31 @@ export default function VariablePanel({
                     }
                     scopeLabel={activeTab}
                     onDelete={
-                      activeTab === "flow"
-                        ? handleDeleteFlowVariable
-                        : activeTab === "global"
-                          ? handleDeleteGlobalVariable
-                          : null
+                      entry.declared
+                        ? null
+                        : activeTab === "flow"
+                          ? handleDeleteFlowVariable
+                          : activeTab === "global"
+                            ? handleDeleteGlobalVariable
+                            : null
                     }
                     onEdit={
-                      activeTab === "flow"
-                        ? handleEditFlowVariable
-                        : activeTab === "global"
-                          ? handleEditGlobalVariable
-                          : null
+                      entry.declared
+                        ? null
+                        : activeTab === "flow"
+                          ? handleEditFlowVariable
+                          : activeTab === "global"
+                            ? handleEditGlobalVariable
+                            : null
                     }
                     onMigrateScope={
-                      activeTab === "flow"
-                        ? handleMigrateToGlobal
-                        : activeTab === "global"
-                          ? handleMigrateToFlow
-                          : null
+                      entry.declared
+                        ? null
+                        : activeTab === "flow"
+                          ? handleMigrateToGlobal
+                          : activeTab === "global"
+                            ? handleMigrateToFlow
+                            : null
                     }
                   />
                 ))}

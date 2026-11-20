@@ -3,6 +3,26 @@ import { NODE_OUTPUTS } from "@/config/nodeConstants";
 import { api } from "../utils/api";
 
 /**
+ * Returns the variable name a node declares for downstream consumption.
+ *
+ * Kept as a named export (instead of an inline expression inside the hook) so
+ * the discovery contract can be tested without rendering React. `variableName`
+ * is the modern key; `saveToVariable` is preserved for existing flows and the
+ * `variable` node keeps its own name/value semantics.
+ *
+ * @param {{ type?: string, data?: object }} node
+ * @returns {string|undefined}
+ */
+export function getDeclaredVariableName(node) {
+  const nodeType = node?.type;
+  const config = node?.data?.configuration;
+  const isVarNode = nodeType === "variable";
+  return isVarNode
+    ? config?.name || config?.variableName || node?.data?.name
+    : config?.variableName || config?.saveToVariable;
+}
+
+/**
  * Custom hook to calculate all available variables upstream from the active node,
  * combined with global variables and backend state, with full property drilling.
  */
@@ -184,9 +204,7 @@ export function useAvailableVariables({
       // Support custom variables declared by variable nodes or saveToVariable actions
       const config = node.data?.configuration;
       const isVarNode = nodeType === "variable";
-      const customName = isVarNode
-        ? config?.name || config?.variableName || node.data?.name
-        : config?.variableName || config?.saveToVariable;
+      const customName = getDeclaredVariableName(node);
 
       if (customName && typeof customName === "string" && customName.trim()) {
         const trimmedName = customName.trim();
