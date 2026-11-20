@@ -17,6 +17,7 @@
 // ==========================================================
 
 import { validateBrowser, getOrCreateContext } from '../../../core/browser-utils.js';
+import { buildPlaywrightLocator } from '../../../core/selector-utils.js';
 import { variableManager } from '../../../services/VariableManager.js';
 import { emitLog } from '../../../socket.js';
 import { mergeDataset, dedupeRecords } from '../../../services/extraction/datasetAccumulator.js';
@@ -143,7 +144,10 @@ const extractAction = async (req, res) => {
             nodeId,
         });
 
-        const locator = page.locator(selector);
+        // SmartPicker can return CSS, XPath or Playwright getBy* calls. The
+        // shared resolver handles all three; page.locator() would reject the
+        // semantic forms at runtime.
+        const locator = buildPlaywrightLocator(page, selector);
         const records = [];
 
         if (repeated) {

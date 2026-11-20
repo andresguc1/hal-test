@@ -27,7 +27,9 @@ vi.mock('../config/paths.js', async (importOriginal) => {
 });
 
 // Shared browser fixture injected through the browser-utils mock.
-const { browserFixtures } = vi.hoisted(() => ({ browserFixtures: { page: null } }));
+const { browserFixtures } = vi.hoisted(() => ({
+    browserFixtures: { page: null, byRole: null, locatorCalls: [], roleCalls: [] },
+}));
 
 // Fake browser: a chainable Playwright-like locator built from plain data.
 function makeElement({ text = '', html = '', attrs = {}, children = {} } = {}) {
@@ -61,7 +63,16 @@ vi.mock('../core/browser-utils.js', () => ({
     }),
     getOrCreateContext: async () => {
         const page = {
-            locator: (sel) => (browserFixtures.page ? browserFixtures.page(sel) : makeLocator([])),
+            locator: (sel) => {
+                browserFixtures.locatorCalls.push(sel);
+                return browserFixtures.page ? browserFixtures.page(sel) : makeLocator([]);
+            },
+            getByRole: (role, options) => {
+                browserFixtures.roleCalls.push([role, options]);
+                return browserFixtures.byRole
+                    ? browserFixtures.byRole(role, options)
+                    : makeLocator([]);
+            },
         };
         return { pages: () => [page] };
     },
@@ -74,6 +85,9 @@ let normalizeFieldDefs;
 
 beforeEach(async () => {
     browserFixtures.page = null;
+    browserFixtures.byRole = null;
+    browserFixtures.locatorCalls = [];
+    browserFixtures.roleCalls = [];
 
     const vmMod = await import('../services/VariableManager.js');
     variableManager = vmMod.variableManager;
@@ -242,6 +256,33 @@ describe('extractAction', () => {
         }
         expect(variableManager.get('accum', 'run-1')).toEqual([{ t: 'A' }]);
         expect(variableManager.get('extractedData', 'run-1')).toEqual([{ t: 'A' }]);
+    });
+
+    it('resolves a SmartPicker semantic root selector with getByRole', async () => {
+        // Regression: `extract` used to call page.locator(selector) directly,
+        // which throws for the getBy* selectors SmartPicker emits. The root
+        // locator must go through buildPlaywrightLocator.
+        browserFixtures.byRole = () =>
+            makeLocator([
+                makeElement({ children: { '.title': makeElement({ text: 'Semantic' }) } }),
+            ]);
+
+        variableManager.initRun('run-1');
+        const { req, res } = createMockReqRes({
+            runId: 'run-1',
+            browserId: 'b1',
+            selector: "getByRole('listitem')",
+            fields: [{ name: 'title', source: 'text', selector: '.title' }],
+            outputVariable: 'semanticRows',
+        });
+        await extractAction(req, res);
+        const { status, data } = res.getResponse();
+
+        expect(status).toBe(200);
+        expect(data.success).toBe(true);
+        expect(data.data.records).toEqual([{ title: 'Semantic' }]);
+        expect(browserFixtures.roleCalls[0]).toEqual(['listitem', undefined]);
+        expect(browserFixtures.locatorCalls).not.toContain("getByRole('listitem')");
     });
 
     it('fails gracefully when ifEmpty=fail and nothing matched', async () => {
