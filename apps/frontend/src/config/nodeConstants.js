@@ -147,7 +147,7 @@ export const NODE_CATEGORIES = {
     icon: Table2,
     color: "amber",
     label: "Data Extraction",
-    nodes: ["extract", "save_dataset"],
+    nodes: ["extract", "extract_text", "save_dataset"],
   },
   database_ops: {
     icon: Database,
@@ -556,6 +556,14 @@ export const NODE_OUTPUTS = {
     records: "number",
     bytes: "number",
     downloadUrl: "string",
+  },
+  extract_text: {
+    success: "boolean",
+    value: "string",
+    variableName: "string",
+    selector: "string",
+    length: "number",
+    empty: "boolean",
   },
 
   // --- Composition ---

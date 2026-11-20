@@ -1732,6 +1732,38 @@ export const NODE_INPUTS = {
       placeholder: "30000",
     },
   ],
+  extract_text: [
+    {
+      key: "selector",
+      label: "Element Selector",
+      type: "selector",
+      placeholder:
+        "e.g. h1.product-title or getByRole('heading', { name: 'Product' })",
+      required: true,
+      description:
+        "Element whose visible text will be extracted. Use Pick to capture a CSS, XPath or Playwright semantic selector.",
+    },
+    {
+      key: "variableName",
+      label: "Save Text to Variable",
+      type: "text",
+      placeholder: "productName",
+      defaultValue: "extractedText",
+      required: true,
+      description:
+        "Downstream nodes can reference this value with {{variableName}} or ${variableName}.",
+    },
+    {
+      key: "ifEmpty",
+      label: "If Text Is Empty",
+      type: "select",
+      options: [
+        { label: "Continue (store an empty string)", value: "ok" },
+        { label: "Fail the step", value: "fail" },
+      ],
+      defaultValue: "ok",
+    },
+  ],
   save_dataset: [
     {
       key: "source",
@@ -1857,7 +1889,7 @@ export const NODE_INPUTS = {
       advanced: true,
     },
   ],
-// --- DEFAULT FALLBACK ---
+  // --- DEFAULT FALLBACK ---
   default: [
     {
       key: "selector",

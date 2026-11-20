@@ -244,6 +244,7 @@ const NODE_TYPE_SEMANTICS = Object.freeze({
   download_file: TIMEOUT_SEMANTIC.WAIT,
   handle_downloads: TIMEOUT_SEMANTIC.WAIT,
   extract: TIMEOUT_SEMANTIC.ACTION,
+  extract_text: TIMEOUT_SEMANTIC.ACTION,
 
   // CLI and system
   run_tests: TIMEOUT_SEMANTIC.WAIT,

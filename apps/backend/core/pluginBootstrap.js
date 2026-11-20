@@ -996,6 +996,18 @@ const BUILTIN_PLUGINS = [
             ]),
     },
     {
+        type: 'extract_text',
+        category: 'data',
+        label: 'Extract Text',
+        color: 'yellow',
+        icon: 'FileText',
+        loadModules: () =>
+            Promise.all([
+                import('../plugins/core-data/handlers/extract_text.js'),
+                import('../plugins/core-data/schemas/extract_text.js'),
+            ]),
+    },
+    {
         type: 'save_dataset',
         category: 'data',
         label: 'Save Dataset',

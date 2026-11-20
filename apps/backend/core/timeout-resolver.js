@@ -92,6 +92,7 @@ const ACTION_TYPE_SEMANTIC = Object.freeze({
     upload_file: 'action',
     download_file: 'wait',
     extract: 'action',
+    extract_text: 'action',
 
     // CLI and system
     run_tests: 'wait',

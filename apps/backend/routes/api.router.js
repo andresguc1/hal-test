@@ -124,6 +124,7 @@ const ROUTE_REGISTRY = {
     save_results: { schema: 'saveResultsBodySchema', category: 'data' },
     handle_downloads: { schema: 'handleDownloadsBodySchema', category: 'data' },
     extract: { schema: 'extractBodySchema', category: 'data' },
+    extract_text: { schema: 'extractTextBodySchema', category: 'data' },
     save_dataset: { schema: 'saveDatasetBodySchema', category: 'data' },
     // Testing
     run_tests: { schema: 'runTestsBodySchema', category: 'testing' },

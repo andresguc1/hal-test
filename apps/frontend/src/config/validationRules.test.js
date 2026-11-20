@@ -262,6 +262,46 @@ describe("Data extraction node configs", () => {
     ).toBe(true);
   });
 
+  it("extract_text requires a selector and declares a required variable name", () => {
+    // The selector has no default, so an empty config is invalid.
+    expect(validateNodeConfig("extract_text", {}).isValid).toBe(false);
+    expect(
+      validateNodeConfig("extract_text", { selector: "h1.title" }).isValid,
+    ).toBe(true);
+
+    // variableName follows the call_llm convention: the form seeds a default,
+    // so the generic validator accepts an omitted value. The runtime contract
+    // (request schema + payload builder) still rejects an empty name.
+    const variableField = NODE_INPUTS.extract_text.find(
+      (field) => field.key === "variableName",
+    );
+    expect(variableField).toMatchObject({
+      required: true,
+      defaultValue: "extractedText",
+    });
+  });
+
+  it("cleanNodeConfiguration preserves extract_text fields and drops unknown keys", () => {
+    const cleaned = cleanNodeConfiguration(
+      {
+        selector: "h1.title",
+        variableName: "productName",
+        ifEmpty: "fail",
+        timeout: 5000,
+        unknownKey: "drop me",
+      },
+      "extract_text",
+    );
+
+    expect(cleaned).not.toHaveProperty("unknownKey");
+    expect(cleaned).toMatchObject({
+      selector: "h1.title",
+      variableName: "productName",
+      ifEmpty: "fail",
+      timeout: 5000,
+    });
+  });
+
   it("smart labels summarize the extraction", () => {
     expect(
       getSmartLabel("extract", {

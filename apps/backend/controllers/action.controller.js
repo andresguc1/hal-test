@@ -262,6 +262,7 @@ export { default as readDataAction } from '../plugins/core-data/handlers/read_da
 export { default as saveResultsAction } from '../plugins/core-data/handlers/save_results.js';
 export { default as handleDownloadsAction } from '../plugins/core-data/handlers/handle_downloads.js';
 export { default as extractAction } from '../plugins/core-data/handlers/extract.js';
+export { default as extractTextAction } from '../plugins/core-data/handlers/extract_text.js';
 export { default as saveDatasetAction } from '../plugins/core-data/handlers/save_dataset.js';
 
 // ──── Testing Plugin ────

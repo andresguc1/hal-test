@@ -8,6 +8,7 @@ import {
   browser_dialog,
   drag_drop,
   extract,
+  extract_text,
   save_dataset,
 } from "./payloadBuilders.js";
 
@@ -449,6 +450,53 @@ describe("extract payload builder", () => {
     expect(payload.accumulateInto).toBe("allRows");
     expect(payload.dedupeKey).toBe("id");
     expect(payload.repeated).toBe(false);
+  });
+});
+
+describe("extract_text payload builder", () => {
+  it("requires a selector", () => {
+    expect(() => extract_text({ variableName: "title" })).toThrow(/selector/i);
+  });
+
+  it("requires a variable name", () => {
+    expect(() => extract_text({ selector: "h1" })).toThrow(/variable/i);
+  });
+
+  it("normalizes the payload and defaults ifEmpty to ok", () => {
+    const payload = extract_text({
+      selector: "  h1.title  ",
+      variableName: "  productName  ",
+      browserId: "b1",
+      nodeId: "n1",
+    });
+
+    expect(payload).toEqual({
+      browserId: "b1",
+      selector: "h1.title",
+      variableName: "productName",
+      ifEmpty: "ok",
+      timeout: undefined,
+      nodeId: "n1",
+    });
+  });
+
+  it("honours ifEmpty=fail and a numeric timeout", () => {
+    const payload = extract_text({
+      selector: "h1",
+      variableName: "title",
+      ifEmpty: "fail",
+      timeout: 2500,
+    });
+
+    expect(payload.ifEmpty).toBe("fail");
+    expect(payload.timeout).toBe(2500);
+  });
+
+  it("falls back to ok for an unknown ifEmpty value", () => {
+    expect(
+      extract_text({ selector: "h1", variableName: "t", ifEmpty: "maybe" })
+        .ifEmpty,
+    ).toBe("ok");
   });
 });
 

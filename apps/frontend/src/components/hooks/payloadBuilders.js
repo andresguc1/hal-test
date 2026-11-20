@@ -1345,6 +1345,29 @@ export const extract = (payload) => {
   };
 };
 
+export const extract_text = (payload) => {
+  const selector = asString(payload?.selector);
+  if (selector === "") {
+    throw new Error("Selector is required for extract_text.");
+  }
+
+  const variableName = asString(payload?.variableName);
+  if (variableName === "") {
+    throw new Error(
+      "Variable name (variableName) is required for extract_text.",
+    );
+  }
+
+  return {
+    browserId: asString(payload?.browserId),
+    selector,
+    variableName,
+    ifEmpty: payload?.ifEmpty === "fail" ? "fail" : "ok",
+    timeout: asNumber(payload?.timeout, undefined, 0),
+    nodeId: payload?.nodeId,
+  };
+};
+
 export const save_dataset = (payload) => {
   const source = asString(payload?.source);
   if (source === "") {

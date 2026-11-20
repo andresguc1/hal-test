@@ -26,7 +26,7 @@ describe("timeoutCapabilities registry", () => {
     // The registry covers a subset of the node types, so the useful assertion
     // is about the size of that subset and its boundaries: adding a type by
     // accident, or dropping one that can be bounded, both show up here.
-    expect(timeoutCapableNodeTypes().length).toBe(51);
+    expect(timeoutCapableNodeTypes().length).toBe(52);
 
     const categorised = Object.values(NODE_CATEGORIES).flatMap((category) =>
       category.nodes.map((id) => id.id ?? id),
@@ -47,6 +47,24 @@ describe("timeoutCapabilities registry", () => {
         TIMEOUT_SEMANTIC.NAVIGATION,
       );
     }
+  });
+
+  it("classifies extract_text as an action timeout next to extract", () => {
+    expect(canConfigureTimeout("extract_text")).toBe(true);
+    expect(getTimeoutCapability("extract_text").semantic).toBe(
+      TIMEOUT_SEMANTIC.ACTION,
+    );
+    expect(getTimeoutCapability("extract").semantic).toBe(
+      TIMEOUT_SEMANTIC.ACTION,
+    );
+
+    // The field is injected into NODE_INPUTS by the registry, so the config
+    // panel and cleanNodeConfiguration both see it.
+    const timeoutField = NODE_INPUTS.extract_text.find(
+      (field) => field.key === "timeout",
+    );
+    expect(timeoutField).toBeDefined();
+    expect(timeoutField.semantic).toBe(TIMEOUT_SEMANTIC.ACTION);
   });
 
   it("never advertises a timeout whose consumer cannot apply it", () => {
