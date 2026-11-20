@@ -116,6 +116,7 @@ describe("select_option payload builder", () => {
         { label: "Admin", value: "admin", action: "CHECK" },
         { label: "Editor", value: "", action: "CHECK" },
       ],
+      detectedOptions: [],
       expandMenu: true,
       timeout: 5000,
       browserId: "b-1",

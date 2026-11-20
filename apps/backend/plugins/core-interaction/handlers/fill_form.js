@@ -55,7 +55,7 @@ const fillForm = (req, res) =>
         );
 
         const runOptions = playTimeout(timeoutMs);
-        const formLocator = buildPlaywrightLocator(page, formSelector);
+        const formLocator = buildPlaywrightLocator(page, formSelector, opts.frameChain);
         await formLocator.waitFor({ state: 'attached', ...runOptions });
 
         const fillResults = [];
@@ -88,12 +88,14 @@ const fillForm = (req, res) =>
             const fieldDelay = typeof field.delay === 'number' ? field.delay : 0;
             const fieldClear = field.clearBeforeType ?? clearBeforeType;
 
-            const targetLocator = buildPlaywrightLocator(page, selector);
+            const targetLocator = buildPlaywrightLocator(page, selector, opts.frameChain);
             await targetLocator.waitFor({ state: 'attached', ...runOptions });
 
             if (fieldDelay > 0) {
                 await page.waitForTimeout(fieldDelay);
             }
+
+            let fieldVerification = null;
 
             switch (fieldType) {
                 case 'text':
@@ -112,16 +114,137 @@ const fillForm = (req, res) =>
                         });
                     }
                     break;
-                case 'select':
-                    await targetLocator
-                        .selectOption({ label: String(resolvedValue) }, { ...runOptions })
-                        .catch(async () => {
-                            await targetLocator.selectOption(
-                                { value: String(resolvedValue) },
-                                { ...runOptions },
+                case 'select': {
+                    const selectByLabel = async () =>
+                        targetLocator.selectOption(
+                            { label: String(resolvedValue) },
+                            { ...runOptions },
+                        );
+                    const selectByValue = async () =>
+                        targetLocator.selectOption(
+                            { value: String(resolvedValue) },
+                            { ...runOptions },
+                        );
+
+                    let selectionMode = 'label';
+                    try {
+                        await selectByLabel();
+                    } catch (labelErr) {
+                        selectionMode = 'value';
+                        try {
+                            await selectByValue();
+                        } catch (valueErr) {
+                            // Gather diagnostics from native select if possible
+                            let available = null;
+                            try {
+                                available = await targetLocator.evaluate((el) => {
+                                    if (!el || el.tagName !== 'SELECT') return null;
+                                    return Array.from(el.options || []).map((o, idx) => ({
+                                        index: idx,
+                                        label: (o.textContent || '').replace(/\s+/g, ' ').trim(),
+                                        value: o.value,
+                                        rawValueAttr: o.getAttribute('value'),
+                                        selected: o.selected,
+                                        disabled: o.disabled,
+                                    }));
+                                });
+                            } catch (_) {
+                                available = null;
+                            }
+                            const suffix = available
+                                ? ` Available options: ${JSON.stringify(available.slice(0, 50))}`
+                                : '';
+                            throw new Error(
+                                `Failed to select option "${String(resolvedValue)}" for "${selector}" (label error: ${labelErr.message}; value error: ${valueErr.message}).${suffix}`,
                             );
+                        }
+                    }
+
+                    // Verify selected state for native <select> elements
+                    try {
+                        const state = await targetLocator.evaluate((el) => {
+                            if (!el || el.tagName !== 'SELECT') return null;
+                            const selectedOption =
+                                el.options?.[el.selectedIndex] ||
+                                el.querySelector('option:checked');
+                            return {
+                                inputValue: typeof el.value === 'string' ? el.value : null,
+                                selectedIndex:
+                                    typeof el.selectedIndex === 'number' ? el.selectedIndex : null,
+                                selectedLabel: selectedOption
+                                    ? (selectedOption.textContent || '').replace(/\s+/g, ' ').trim()
+                                    : null,
+                                selectedOptionValue: selectedOption
+                                    ? (selectedOption.getAttribute('value') ??
+                                      selectedOption.value ??
+                                      null)
+                                    : null,
+                            };
                         });
+
+                        if (state) {
+                            const normalize = (v) =>
+                                String(v ?? '')
+                                    .replace(/\s+/g, ' ')
+                                    .trim()
+                                    .toLowerCase();
+                            const expected = normalize(resolvedValue);
+                            const verified =
+                                normalize(state.selectedLabel) === expected ||
+                                normalize(state.inputValue) === expected ||
+                                normalize(state.selectedOptionValue) === expected;
+
+                            fieldVerification = {
+                                type: 'select',
+                                selectionMode,
+                                verified,
+                                state,
+                            };
+
+                            if (!verified) {
+                                let available = null;
+                                try {
+                                    available = await targetLocator.evaluate((el) =>
+                                        Array.from(el.options || []).map((o, idx) => ({
+                                            index: idx,
+                                            label: (o.textContent || '')
+                                                .replace(/\s+/g, ' ')
+                                                .trim(),
+                                            value: o.value,
+                                            rawValueAttr: o.getAttribute('value'),
+                                            selected: o.selected,
+                                            disabled: o.disabled,
+                                        })),
+                                    );
+                                } catch (_) {
+                                    available = null;
+                                }
+                                const suffix = available
+                                    ? ` Available options: ${JSON.stringify(available.slice(0, 50))}`
+                                    : '';
+                                throw new Error(
+                                    `Select verification failed for "${selector}": expected "${String(
+                                        resolvedValue,
+                                    )}", got label="${state.selectedLabel}" value="${state.inputValue}".${suffix}`,
+                                );
+                            }
+                        } else {
+                            // Non-native/custom select-like element; keep best-effort success
+                            fieldVerification = {
+                                type: 'select',
+                                selectionMode,
+                                verified: null,
+                                state: null,
+                                note: 'Target is not a native <select>; verification skipped',
+                            };
+                        }
+                    } catch (verifyErr) {
+                        // Surface verification/diagnostic failures with context.
+                        console.warn('[fill_form] select verification failed:', verifyErr.message);
+                        throw verifyErr;
+                    }
                     break;
+                }
                 case 'checkbox':
                 case 'radio': {
                     const isChecked = resolvedValue === 'true' || resolvedValue === true;
@@ -143,9 +266,11 @@ const fillForm = (req, res) =>
 
             fillResults.push({
                 selector,
+                type: fieldType,
                 value: String(resolvedValue),
                 cleared: fieldClear,
                 delay: fieldDelay,
+                ...(fieldVerification ? { verification: fieldVerification } : {}),
             });
         }
 
@@ -160,7 +285,11 @@ const fillForm = (req, res) =>
         if (shouldSubmit) {
             const submitAction = async () => {
                 if (submitSelector && submitSelector.trim().length > 0) {
-                    const submitLocator = buildPlaywrightLocator(page, submitSelector);
+                    const submitLocator = buildPlaywrightLocator(
+                        page,
+                        submitSelector,
+                        opts.frameChain,
+                    );
                     try {
                         await submitLocator.waitFor({
                             state: 'attached',

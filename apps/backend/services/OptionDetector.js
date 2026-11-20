@@ -726,8 +726,13 @@ export async function detectOptionsStatic(html, containerSelector) {
         const options = [];
         selectEl.find('option').each((index, el) => {
             const $el = $(el);
-            const value = $el.attr('value') || $el.text().trim();
+            const rawValueAttr = $el.attr('value');
+            const hasExplicitValue = rawValueAttr !== undefined;
             const label = $el.text().trim();
+            // Preserve backward-compatible `value` behavior, but also expose whether
+            // the value came from an explicit attribute (important for label-only
+            // options like <option>Germany</option>).
+            const value = hasExplicitValue ? String(rawValueAttr) : label;
             const disabled = $el.attr('disabled') !== undefined;
             const selected = $el.attr('selected') !== undefined;
 
@@ -737,6 +742,8 @@ export async function detectOptionsStatic(html, containerSelector) {
                 id: $el.attr('id') || `opt-${index}`,
                 label,
                 value,
+                hasExplicitValue,
+                rawValueAttr: hasExplicitValue ? String(rawValueAttr) : null,
                 type: isMultiple ? 'native_select_multi' : 'native_select',
                 index,
                 selected,

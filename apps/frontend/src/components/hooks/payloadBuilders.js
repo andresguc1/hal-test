@@ -434,9 +434,10 @@ export const select_option = (payload) => {
 
   const normalizeAction = (a) => {
     const u = String((a ?? "CHECK").toUpperCase().trim());
-    return ["NO_CHANGE", "CHECK", "UNCHECK"].includes(u) ? u : "CHECK";
+    return ["NO_CHANGE", "CHECK", "UNCHECK", "SELECT"].includes(u) ? u : "CHECK";
   };
   const mapOption = (o) => ({
+    ...(o && typeof o === "object" ? o : {}),
     label: asString(o?.label),
     value: o?.value != null ? String(o.value).trim() : "",
     action: normalizeAction(o?.action),
@@ -448,7 +449,7 @@ export const select_option = (payload) => {
     selectedOptions = selectedOptionsRaw
       .filter(Boolean)
       .map(mapOption)
-      .filter((o) => o.label || o.value);
+      .filter((o) => o.label || o.value || o.locator || o.index !== undefined);
   } else if (
     typeof selectedOptionsRaw === "string" &&
     selectedOptionsRaw.trim()
@@ -459,25 +460,42 @@ export const select_option = (payload) => {
         selectedOptions = parsed
           .filter(Boolean)
           .map(mapOption)
-          .filter((o) => o.label || o.value);
+          .filter((o) => o.label || o.value || o.locator || o.index !== undefined);
       }
     } catch {
       // ignore malformed JSON string
     }
   }
 
+  const parseDetectedOptions = (raw) => {
+    if (Array.isArray(raw)) return raw;
+    if (typeof raw === "string" && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  };
+
   const expandMenu = asBoolean(payload?.expandMenu, false);
   const browserId = asString(payload?.browserId);
 
-  // Auto-detected mode (container + selected options)
+  // Container-based mode (picker/auto-detect). Pass through detected metadata so
+  // runtime can execute via strategies/OptionWriter when available.
   if (containerSelector) {
     const result = {
       containerSelector,
       selectedOptions,
+      detectedOptions: parseDetectedOptions(payload?.detectedOptions),
       timeout: asNumber(payload?.timeout, 0, 0),
       browserId,
     };
     if (expandMenu) result.expandMenu = true;
+    if (payload?.staticHtml != null) result.staticHtml = payload.staticHtml;
+    if (payload?.groupType != null) result.groupType = payload.groupType;
     return result;
   }
 
@@ -647,13 +665,27 @@ export const fill_form = (payload = {}) => {
     if (selector === "") {
       throw new Error(`Field at index ${index} must include a selector.`);
     }
-    return {
+
+    const normalizedField = {
       selector,
       value: field.value ?? "",
       clearBeforeType:
         field.clearBeforeType ?? asBoolean(payload?.clearBeforeType, true),
       delay: asNumber(field.delay, asNumber(payload?.delay, 0, 0), 0),
     };
+
+    // Preserve field type and optional metadata so runtime can dispatch correctly
+    // (e.g. select/checkbox/radio/file) instead of defaulting everything to text.
+    if (field.type != null && String(field.type).trim() !== "") {
+      normalizedField.type = asString(field.type, "text").toLowerCase();
+    }
+    if (field.name != null) normalizedField.name = field.name;
+    if (field.label != null) normalizedField.label = field.label;
+    if (field.matchBy != null) normalizedField.matchBy = field.matchBy;
+    if (field.optionValue != null) normalizedField.optionValue = field.optionValue;
+    if (field.optionLabel != null) normalizedField.optionLabel = field.optionLabel;
+
+    return normalizedField;
   });
 
   return {
@@ -665,9 +697,10 @@ export const fill_form = (payload = {}) => {
     waitForNavigation: asBoolean(payload?.waitForNavigation, true),
     waitUntil: asString(payload?.waitUntil, "networkidle"),
     waitForResponseUrl: asString(payload?.waitForResponseUrl, ""),
-    waitForResponseStatus: payload?.waitForResponseStatus != null
-      ? asNumber(payload?.waitForResponseStatus, null, null)
-      : null,
+    waitForResponseStatus:
+      payload?.waitForResponseStatus != null && payload?.waitForResponseStatus !== ""
+        ? asNumber(payload?.waitForResponseStatus, undefined)
+        : null,
     timeout: asNumber(payload?.timeout, 0, 0),
     browserId: asString(payload?.browserId),
     takeScreenshot: asBoolean(payload?.takeScreenshot, true),
