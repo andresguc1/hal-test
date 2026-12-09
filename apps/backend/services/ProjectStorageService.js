@@ -1,4 +1,6 @@
 import fs from 'fs';
+import * as fsp from 'fs/promises';
+import { randomUUID } from 'crypto';
 import path from 'path';
 import { STORAGE_DIR } from '../config/paths.js';
 
@@ -63,14 +65,14 @@ class ProjectStorageService {
     async createProject(projectData) {
         const projectDir = this.getProjectDir(projectData.id);
 
-        if (fs.existsSync(projectDir)) {
+        if (await this._exists(projectDir)) {
             throw new Error(`Project ${projectData.id} already exists on disk`);
         }
 
         const dirs = ['', 'flows', 'pages', 'components', 'test-suites', 'fixtures'];
 
         for (const dir of dirs) {
-            fs.mkdirSync(path.join(projectDir, dir), { recursive: true });
+            await fsp.mkdir(path.join(projectDir, dir), { recursive: true });
         }
 
         const projectJson = {
@@ -105,7 +107,7 @@ class ProjectStorageService {
         const projectDir = this.getProjectDir(projectId);
         const projectJsonPath = path.join(projectDir, 'project.json');
 
-        if (!fs.existsSync(projectJsonPath)) {
+        if (!(await this._exists(projectJsonPath))) {
             throw new Error(`Project ${projectId} not found on disk`);
         }
 
@@ -134,9 +136,7 @@ class ProjectStorageService {
      */
     async deleteProject(projectId) {
         const projectDir = this.getProjectDir(projectId);
-        if (fs.existsSync(projectDir)) {
-            fs.rmSync(projectDir, { recursive: true, force: true });
-        }
+        await fsp.rm(projectDir, { recursive: true, force: true });
     }
 
     /**
@@ -144,13 +144,13 @@ class ProjectStorageService {
      */
     async listProjects() {
         this._ensureProjectsDir();
-        const entries = fs.readdirSync(PROJECTS_DIR, { withFileTypes: true });
+        const entries = await fsp.readdir(PROJECTS_DIR, { withFileTypes: true });
         const projects = [];
 
         for (const entry of entries) {
             if (!entry.isDirectory()) continue;
             const jsonPath = path.join(PROJECTS_DIR, entry.name, 'project.json');
-            if (fs.existsSync(jsonPath)) {
+            if (await this._exists(jsonPath)) {
                 try {
                     const project = await this._readJson(
                         PROJECTS_DIR,
@@ -222,14 +222,13 @@ class ProjectStorageService {
     async _writeJson(baseDir, relativePath, data) {
         const filePath = this._resolveWithin(baseDir, relativePath);
         const dir = path.dirname(filePath);
-        const tmpPath = `${filePath}.tmp`;
+        // Unique tmp suffix: concurrent saves of the same file must not
+        // share one .tmp path (interleaved write+rename corrupts content).
+        const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
 
-        if (!fs.existsSync(dir)) {
-            fs.mkdirSync(dir, { recursive: true });
-        }
-
-        fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
-        fs.renameSync(tmpPath, filePath);
+        await fsp.mkdir(dir, { recursive: true });
+        await fsp.writeFile(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
+        await fsp.rename(tmpPath, filePath);
     }
 
     /**
@@ -237,25 +236,34 @@ class ProjectStorageService {
      */
     async _readJson(baseDir, relativePath) {
         const filePath = this._resolveWithin(baseDir, relativePath);
-        const content = fs.readFileSync(filePath, 'utf-8');
+        const content = await fsp.readFile(filePath, 'utf-8');
         return JSON.parse(content);
+    }
+
+    async _exists(filePath) {
+        try {
+            await fsp.access(filePath);
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     /**
      * Checks if a file exists on disk.
      */
-    fileExists(projectId, relativePath) {
-        return fs.existsSync(this.getFilePath(projectId, relativePath));
+    async fileExists(projectId, relativePath) {
+        return this._exists(this.getFilePath(projectId, relativePath));
     }
 
     /**
      * Lists files in a project subdirectory.
      */
-    listFiles(projectId, subDir) {
+    async listFiles(projectId, subDir) {
         const dirPath = this.getFilePath(projectId, subDir);
-        if (!fs.existsSync(dirPath)) return [];
+        if (!(await this._exists(dirPath))) return [];
 
-        return fs.readdirSync(dirPath).filter((f) => f.endsWith('.json'));
+        return (await fsp.readdir(dirPath)).filter((f) => f.endsWith('.json'));
     }
 
     /**
@@ -277,11 +285,9 @@ class ProjectStorageService {
     /**
      * Deletes a file from the project directory.
      */
-    deleteFile(projectId, relativePath) {
+    async deleteFile(projectId, relativePath) {
         const filePath = this.getFilePath(projectId, relativePath);
-        if (fs.existsSync(filePath)) {
-            fs.unlinkSync(filePath);
-        }
+        await fsp.unlink(filePath).catch(() => {});
     }
 
     // ── Tree Structure ────────────────────────────────────────
@@ -295,8 +301,8 @@ class ProjectStorageService {
         const componentsDir = path.join(projectDir, 'components');
 
         const tree = {
-            flows: this._scanDirTree(flowsDir, ''),
-            components: this._scanDirTree(componentsDir, ''),
+            flows: await this._scanDirTree(flowsDir, ''),
+            components: await this._scanDirTree(componentsDir, ''),
         };
 
         return tree;
@@ -305,10 +311,10 @@ class ProjectStorageService {
     /**
      * Recursively scans a directory and returns a tree of folders and files.
      */
-    _scanDirTree(dir, relativePath) {
-        if (!fs.existsSync(dir)) return [];
+    async _scanDirTree(dir, relativePath) {
+        if (!(await this._exists(dir))) return [];
 
-        const entries = fs.readdirSync(dir, { withFileTypes: true });
+        const entries = await fsp.readdir(dir, { withFileTypes: true });
         const items = [];
 
         for (const entry of entries) {
@@ -318,7 +324,7 @@ class ProjectStorageService {
                     type: 'folder',
                     name: entry.name,
                     path: rel,
-                    children: this._scanDirTree(path.join(dir, entry.name), rel),
+                    children: await this._scanDirTree(path.join(dir, entry.name), rel),
                 });
             } else if (entry.name.endsWith('.json')) {
                 const name = entry.name.replace('.json', '');
@@ -343,7 +349,7 @@ class ProjectStorageService {
      */
     async createFolder(projectId, relativePath) {
         const fullPath = this.getFilePath(projectId, relativePath);
-        fs.mkdirSync(fullPath, { recursive: true });
+        await fsp.mkdir(fullPath, { recursive: true });
         return { path: relativePath, created: true };
     }
 
@@ -352,9 +358,11 @@ class ProjectStorageService {
      */
     async deleteFolder(projectId, relativePath) {
         const fullPath = this.getFilePath(projectId, relativePath);
-        if (fs.existsSync(fullPath)) {
-            fs.rmSync(fullPath, { recursive: true, force: true });
+        // Never delete the project root itself via an empty/'.' relative path.
+        if (path.resolve(fullPath) === path.resolve(this.getProjectDir(projectId))) {
+            throw new Error('Refusing to delete the project root folder');
         }
+        await fsp.rm(fullPath, { recursive: true, force: true });
         return { path: relativePath, deleted: true };
     }
 }

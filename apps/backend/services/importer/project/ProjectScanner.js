@@ -1,4 +1,4 @@
-import fs from 'fs';
+import * as fsp from 'fs/promises';
 import path from 'path';
 import { FrameworkDetector } from '../detectors/FrameworkDetector.js';
 
@@ -14,34 +14,37 @@ export class ProjectScanner {
      * Escanea un directorio y devuelve una lista de archivos soportados.
      * @param {string} dirPath - Ruta absoluta del directorio.
      * @param {boolean} includeAll - Si true, incluye todos los archivos JS/TS, no solo tests.
-     * @returns {Array<{path: string, framework: string}>} Lista de archivos encontrados.
+     * @returns {Promise<Array<{path: string, framework: string}>>} Lista de archivos encontrados.
      */
-    scan(dirPath, includeAll = false) {
+    async scan(dirPath, includeAll = false) {
         let results = [];
 
-        if (!fs.existsSync(dirPath)) {
+        let stats;
+        try {
+            stats = await fsp.stat(dirPath);
+        } catch {
             return results;
         }
 
-        const stats = fs.statSync(dirPath);
         if (!stats.isDirectory()) {
             // Si es un archivo, verificar si es soportado
-            const framework = this.detectFramework(dirPath);
+            const framework = await this.detectFramework(dirPath);
             if (framework) {
                 results.push({ path: dirPath, framework });
             }
             return results;
         }
 
-        const files = fs.readdirSync(dirPath);
+        const files = await fsp.readdir(dirPath);
 
         for (const file of files) {
             const fullPath = path.join(dirPath, file);
-            const fileStats = fs.statSync(fullPath);
+            const fileStats = await fsp.stat(fullPath).catch(() => null);
+            if (!fileStats) continue;
 
             if (fileStats.isDirectory()) {
                 if (!this.ignoreDirs.includes(file)) {
-                    results = results.concat(this.scan(fullPath, includeAll));
+                    results = results.concat(await this.scan(fullPath, includeAll));
                 }
             } else {
                 if (includeAll) {
@@ -52,7 +55,7 @@ export class ProjectScanner {
                     }
                 } else {
                     // Only include test files
-                    const framework = this.detectFramework(fullPath);
+                    const framework = await this.detectFramework(fullPath);
                     if (framework) {
                         results.push({ path: fullPath, framework });
                     }
@@ -63,7 +66,7 @@ export class ProjectScanner {
         return results;
     }
 
-    detectFramework(filePath) {
+    async detectFramework(filePath) {
         // Optimización: Verificar extensión primero
         const ext = path.extname(filePath).toLowerCase();
         if (!['.js', '.ts', '.py', '.java', '.cs', '.groovy', '.txt'].includes(ext)) {
@@ -71,7 +74,7 @@ export class ProjectScanner {
         }
 
         try {
-            const content = fs.readFileSync(filePath, 'utf-8');
+            const content = await fsp.readFile(filePath, 'utf-8');
             const framework = FrameworkDetector.detect(content);
             return framework !== 'unknown' ? framework : null;
         } catch (error) {

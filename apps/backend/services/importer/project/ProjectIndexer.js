@@ -1,5 +1,5 @@
 import { parse } from '@babel/parser';
-import fs from 'fs';
+import * as fsp from 'fs/promises';
 
 /**
  * Indexa un proyecto completo para construir una tabla de símbolos.
@@ -17,10 +17,10 @@ export class ProjectIndexer {
     /**
      * Indexa múltiples archivos.
      */
-    indexFiles(files) {
+    async indexFiles(files) {
         for (const file of files) {
             try {
-                const content = fs.readFileSync(file.path, 'utf-8');
+                const content = await fsp.readFile(file.path, 'utf-8');
                 this.indexFile(file.path, content);
             } catch (error) {
                 console.warn(`[ProjectIndexer] Error indexing ${file.path}:`, error.message);

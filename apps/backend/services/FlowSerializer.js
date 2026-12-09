@@ -173,7 +173,7 @@ class FlowSerializer {
             ],
         });
 
-        const diskFlowFiles = projectStorageService.listFiles(projectId, 'flows');
+        const diskFlowFiles = await projectStorageService.listFiles(projectId, 'flows');
         const diskFlowIds = new Set(diskFlowFiles.map((f) => f.replace('.json', '')));
 
         const results = { synced: 0, created: 0, conflicts: 0 };

@@ -14,13 +14,13 @@ console.log('[DEBUG] Project path:', sampleProjectPath);
 
 // Step 1: Scan project (all files for indexing)
 const scanner = new ProjectScanner();
-const files = scanner.scan(sampleProjectPath, true);
+const files = await scanner.scan(sampleProjectPath, true);
 console.log(`\n[Step 1] Found ${files.length} files`);
 files.forEach((f) => console.log(`  - ${path.basename(f.path)}`));
 
 // Step 2: Index project
 const indexer = new ProjectIndexer();
-const projectIndex = indexer.indexFiles(files);
+const projectIndex = await indexer.indexFiles(files);
 console.log(`\n[Step 2] Indexed project`);
 console.log(`  Classes: ${Object.keys(projectIndex.classes).length}`);
 console.log(`  Functions: ${Object.keys(projectIndex.functions).length}`);
@@ -34,7 +34,7 @@ for (const [className, classInfo] of Object.entries(projectIndex.classes)) {
 
 // Step 3: Convert with POM support (this will be implemented in next phase)
 console.log('\n[Step 3] Scanning for test files...');
-const testFiles = scanner.scan(sampleProjectPath, false);
+const testFiles = await scanner.scan(sampleProjectPath, false);
 console.log(`Found ${testFiles.length} test files`);
 
 if (testFiles.length > 0) {

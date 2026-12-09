@@ -71,7 +71,7 @@ class PageObjectStore {
      */
     async delete(projectId, pageId) {
         const relativePath = `pages/${pageId}.json`;
-        projectStorageService.deleteFile(projectId, relativePath);
+        await projectStorageService.deleteFile(projectId, relativePath);
         await projectStorageService.removeFileRef(projectId, 'pages', relativePath);
     }
 
@@ -79,7 +79,7 @@ class PageObjectStore {
      * Lists all Page Objects for a project.
      */
     async list(projectId) {
-        const files = projectStorageService.listFiles(projectId, 'pages');
+        const files = await projectStorageService.listFiles(projectId, 'pages');
         const pages = [];
 
         for (const file of files) {

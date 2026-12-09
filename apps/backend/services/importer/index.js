@@ -25,7 +25,7 @@ import { TestRigorParser } from './testrigor/TestRigorParser.js';
 import { TestRigorMapper } from './testrigor/TestRigorMapper.js';
 import { ProjectScanner } from './project/ProjectScanner.js';
 import { ProjectIndexer } from './project/ProjectIndexer.js';
-import fs from 'fs';
+import * as fsp from 'fs/promises';
 /**
  * Main import service.
  * Orchestrates detection, parsing, and mapping of test files.
@@ -144,9 +144,9 @@ export class ImportService {
     /**
      * Recursively imports a directory.
      */
-    importDirectory(dirPath) {
+    async importDirectory(dirPath) {
         const scanner = new ProjectScanner();
-        const files = scanner.scan(dirPath);
+        const files = await scanner.scan(dirPath);
 
         const results = {
             total: files.length,
@@ -158,7 +158,7 @@ export class ImportService {
 
         for (const file of files) {
             try {
-                const content = fs.readFileSync(file.path, 'utf-8');
+                const content = await fsp.readFile(file.path, 'utf-8');
                 const conversion = this.convert(content, file.framework);
 
                 if (conversion.success) {
@@ -185,20 +185,20 @@ export class ImportService {
     /**
      * Imports a directory with POM support (multi-pass).
      */
-    importDirectoryWithPOM(dirPath) {
+    async importDirectoryWithPOM(dirPath) {
         const scanner = new ProjectScanner();
 
         // Pass 1: Scan ALL files (including Page Objects)
-        const allFiles = scanner.scan(dirPath, true);
+        const allFiles = await scanner.scan(dirPath, true);
         console.log(`[POM] Pass 1: Found ${allFiles.length} files total`);
 
         // Pass 2: Index project
         const indexer = new ProjectIndexer();
-        const projectIndex = indexer.indexFiles(allFiles);
+        const projectIndex = await indexer.indexFiles(allFiles);
         console.log(`[POM] Pass 2: Indexed ${Object.keys(projectIndex.classes).length} classes`);
 
         // Pass 3: Scan for test files only
-        const testFiles = scanner.scan(dirPath, false);
+        const testFiles = await scanner.scan(dirPath, false);
         console.log(`[POM] Pass 3: Found ${testFiles.length} test files`);
 
         // Pass 4: Convert with POM resolution
@@ -216,7 +216,7 @@ export class ImportService {
 
         for (const file of testFiles) {
             try {
-                const content = fs.readFileSync(file.path, 'utf-8');
+                const content = await fsp.readFile(file.path, 'utf-8');
                 // TODO: Pass projectIndex to convert method for POM resolution
                 const conversion = this.convert(content, file.framework);
 

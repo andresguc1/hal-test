@@ -78,7 +78,7 @@ async function migrate() {
             if (!isDryRun) {
                 try {
                     const relativePath = `flows/${flow.id}.json`;
-                    const alreadyExists = projectStorageService.fileExists(
+                    const alreadyExists = await projectStorageService.fileExists(
                         project.id,
                         relativePath,
                     );

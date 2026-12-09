@@ -60,19 +60,29 @@ const mapFlowData = (flow) => {
 // "FOREIGN KEY constraint failed" unless we detach those references first.
 // We preserve run history by nulling flow_id, and detach child flows by
 // clearing their parentId (the flows themselves are deleted separately).
-const detachFlowReferences = async (flowIds, transaction) => {
+const detachFlowReferences = async (flowIds, transaction, projectId = null) => {
     const ids = (flowIds || []).filter(Boolean);
-    if (ids.length === 0) return;
 
-    const replacements = { ids };
-    await sequelize.query(
-        `UPDATE "execution_runs" SET "flow_id" = NULL WHERE "flow_id" IN (:ids)`,
-        { replacements, transaction },
-    );
-    await sequelize.query(`UPDATE "Flows" SET "parentId" = NULL WHERE "parentId" IN (:ids)`, {
-        replacements,
-        transaction,
-    });
+    if (ids.length > 0) {
+        const replacements = { ids };
+        await sequelize.query(
+            `UPDATE "execution_runs" SET "flow_id" = NULL WHERE "flow_id" IN (:ids)`,
+            { replacements, transaction },
+        );
+        await sequelize.query(`UPDATE "Flows" SET "parentId" = NULL WHERE "parentId" IN (:ids)`, {
+            replacements,
+            transaction,
+        });
+    }
+    // Runs preserved after a project delete must not keep pointing at the
+    // deleted project either (hygiene; on PG project_id has no FK, so
+    // this also prevents dangling references in history views).
+    if (projectId) {
+        await sequelize.query(
+            `UPDATE "execution_runs" SET "project_id" = NULL WHERE "project_id" = :projectId`,
+            { replacements: { projectId }, transaction },
+        );
+    }
 };
 
 // assertProjectAccess / assertProjectOwner live in middlewares/projectAccess.js
@@ -526,11 +536,22 @@ router.delete('/projects/bulk', async (req, res) => {
         // Delete each project (cascade handles children)
         for (const project of projects) {
             const flowIds = (project.flows || []).map((f) => f.id);
-            await detachFlowReferences(flowIds, transaction);
+            await detachFlowReferences(flowIds, transaction, project.id);
             await project.destroy({ transaction });
         }
 
         await transaction.commit();
+
+        // Best-effort disk cleanup after commit (see DELETE /projects/:id).
+        await Promise.all(
+            deletedIds.map((pid) =>
+                projectStorageService
+                    .deleteProject(pid)
+                    .catch((e) =>
+                        console.warn(`[ProjectRouter] Disk cleanup failed for ${pid}:`, e.message),
+                    ),
+            ),
+        );
 
         res.json({
             message: `${deletedIds.length} project(s) deleted`,
@@ -606,11 +627,22 @@ const handleBulkDelete = async (req, res) => {
 
         for (const project of projects) {
             const flowIds = (project.flows || []).map((f) => f.id);
-            await detachFlowReferences(flowIds, transaction);
+            await detachFlowReferences(flowIds, transaction, project.id);
             await project.destroy({ transaction });
         }
 
         await transaction.commit();
+
+        // Best-effort disk cleanup after commit (see DELETE /projects/:id).
+        await Promise.all(
+            deletedIds.map((pid) =>
+                projectStorageService
+                    .deleteProject(pid)
+                    .catch((e) =>
+                        console.warn(`[ProjectRouter] Disk cleanup failed for ${pid}:`, e.message),
+                    ),
+            ),
+        );
 
         res.json({
             message: `${deletedIds.length} project(s) deleted`,
@@ -752,11 +784,7 @@ router.post('/projects/import', upload.single('file'), async (req, res) => {
         });
 
         // Cleanup temp file
-        try {
-            fs.unlinkSync(uploadedFile.path);
-        } catch (e) {
-            /* already gone */
-        }
+        await fsp.unlink(uploadedFile.path).catch(() => {});
 
         res.status(result.project?.id && !targetProjectId ? 201 : 200).json({
             success: true,
@@ -768,11 +796,7 @@ router.post('/projects/import', upload.single('file'), async (req, res) => {
         });
     } catch (error) {
         if (uploadedFile) {
-            try {
-                fs.unlinkSync(uploadedFile.path);
-            } catch (e) {
-                /* already gone */
-            }
+            await fsp.unlink(uploadedFile.path).catch(() => {});
         }
         console.error(`[ProjectRouter] Import error:`, error);
         res.status(400).json({ error: error.message, success: false });
@@ -1277,30 +1301,42 @@ router.put('/projects/:id', async (req, res) => {
 
 // Delete project
 router.delete('/projects/:id', async (req, res) => {
+    let transaction;
     try {
         const access = await assertProjectAccess(req.params.id, req.user?.id);
         if (!access.allowed) {
             return res.status(access.statusCode).json({ error: access.error });
         }
-        const project = await Project.findByPk(req.params.id);
-        if (!project) {
-            console.warn(`[ProjectRouter] Project NOT FOUND for deletion: ID=${req.params.id}`);
-            return res.status(404).json({ error: 'Project not found' });
-        }
+        const project = access.project;
 
-        // Detach FKs (execution_runs.flow_id, Flows.parentId) before cascade.
+        // Detach + destroy atomically: a failure between the two steps
+        // previously left run history detached but the project alive.
+        transaction = await sequelize.transaction();
         const projectFlows = await Flow.findAll({
             where: { projectId: project.id },
             attributes: ['id'],
+            transaction,
         });
         await detachFlowReferences(
             projectFlows.map((f) => f.id),
-            null,
+            transaction,
+            project.id,
         );
+        await project.destroy({ transaction });
+        await transaction.commit();
 
-        await project.destroy();
+        // Remove the on-disk project directory (best-effort: DB is the
+        // source of truth, and a leftover dir is logged, not fatal —
+        // storage routes re-check DB access before serving disk state).
+        await projectStorageService
+            .deleteProject(project.id)
+            .catch((e) =>
+                console.warn(`[ProjectRouter] Disk cleanup failed for ${project.id}:`, e.message),
+            );
+
         res.json({ message: 'Project deleted' });
     } catch (error) {
+        if (transaction && !transaction.finished) await transaction.rollback().catch(() => {});
         res.status(500).json({ error: error.message });
     }
 });
@@ -1812,6 +1848,7 @@ router.put('/projects/:projectId/flows/reorder', async (req, res) => {
 
 // Delete flow
 router.delete('/projects/:projectId/flows/:flowId', async (req, res) => {
+    let transaction;
     try {
         const { projectId, flowId } = req.params;
 
@@ -1825,9 +1862,19 @@ router.delete('/projects/:projectId/flows/:flowId', async (req, res) => {
         });
         if (!flow) return res.status(404).json({ error: 'Flow not found' });
 
-        // Detach FKs that SQLite enforces but Sequelize does not cascade.
-        await detachFlowReferences([flow.id], null);
-        await flow.destroy();
+        // Detach + destroy atomically (detach nulls execution_runs FKs so
+        // history survives; see detachFlowReferences).
+        transaction = await sequelize.transaction();
+        await detachFlowReferences([flow.id], transaction);
+        await flow.destroy({ transaction });
+        await transaction.commit();
+
+        // Remove the synced disk file if present (best-effort).
+        await projectStorageService
+            .deleteFile(projectId, `flows/${flow.id}.json`)
+            .catch((e) =>
+                console.warn(`[ProjectRouter] Disk cleanup failed for flow ${flow.id}:`, e.message),
+            );
 
         // Return the updated project with all remaining flows
         const updatedProject = await getProjectWithFlowStats(projectId);
@@ -1837,6 +1884,7 @@ router.delete('/projects/:projectId/flows/:flowId', async (req, res) => {
             project: updatedProject,
         });
     } catch (error) {
+        if (transaction && !transaction.finished) await transaction.rollback().catch(() => {});
         res.status(500).json({ error: error.message });
     }
 });

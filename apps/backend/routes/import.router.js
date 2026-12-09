@@ -146,7 +146,7 @@ router.post('/convert', (req, res) => {
 });
 
 // Endpoint to import a full directory
-router.post('/import-directory', (req, res) => {
+router.post('/import-directory', async (req, res) => {
     try {
         const { path } = req.body;
         console.log('[DEBUG] /import-directory called');
@@ -161,7 +161,7 @@ router.post('/import-directory', (req, res) => {
 
         if (!assertServerDirectoryImport(res, path)) return;
 
-        const result = importService.importDirectory(path);
+        const result = await importService.importDirectory(path);
         console.log('[DEBUG] Import directory result:', {
             total: result.total,
             success: result.success,
@@ -263,7 +263,7 @@ router.post('/directory', upload.any(), async (req, res) => {
         // Si tenemos un directorio, escanearlo
         else if (directoryPath) {
             if (!assertServerDirectoryImport(res, directoryPath)) return;
-            const result = importService.importDirectory(directoryPath);
+            const result = await importService.importDirectory(directoryPath);
             console.log('[DEBUG] Import directory result:', {
                 total: result.total,
                 success: result.success,
@@ -362,7 +362,7 @@ router.post('/directory-pom', upload.any(), async (req, res) => {
 
         console.log('[DEBUG] Starting POM import for:', directoryPath);
         if (!assertServerDirectoryImport(res, directoryPath, { allowTemp: tempDirCreated })) return;
-        const result = importService.importDirectoryWithPOM(directoryPath);
+        const result = await importService.importDirectoryWithPOM(directoryPath);
 
         console.log('[DEBUG] Import directory with POM result:', {
             total: result.total,
