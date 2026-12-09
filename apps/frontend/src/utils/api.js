@@ -21,7 +21,7 @@ const ENV_API_URL =
   import.meta.env.VITE_API_URL || (import.meta.env.PROD ? "/api" : "/api");
 const API_BASE_URL = ENV_API_URL;
 
-import { supabase } from "./supabaseClient";
+import { supabase, waitForSessionReady } from "./supabaseClient";
 import { useExecutionStore } from "../stores/useExecutionStore";
 
 const getHeaders = async () => {
@@ -36,22 +36,27 @@ const getHeaders = async () => {
   const isAuthEnabled = import.meta.env.VITE_AUTH_ENABLED !== "false";
   const isLocalMode = import.meta.env.VITE_HALTEST_MODE === "local";
 
-  if (isLocalMode || !isAuthEnabled) {
-    headers["Authorization"] = `Bearer local-guest-token`;
-  } else {
-    try {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      } else {
-        headers["Authorization"] = `Bearer local-guest-token`;
-      }
-    } catch {
-      headers["Authorization"] = `Bearer local-guest-token`;
-    }
+  // La sesión real manda sobre el flag bakeado en build: un bundle
+  // construido con VITE_AUTH_ENABLED=false (ej. desde el .env local de dev)
+  // igual tiene que usar el JWT de Supabase cuando hay sesión, o todo
+  // request sale como guest y el backend cloud responde 401.
+  let session = null;
+  try {
+    // Wait until supabase-js has hydrated the persisted session: early
+    // mount-effect calls otherwise race it and get null.
+    await waitForSessionReady();
+    ({ data: { session } } = await supabase.auth.getSession());
+  } catch {
+    session = null;
   }
+
+  if (session?.access_token) {
+    headers["Authorization"] = `Bearer ${session.access_token}`;
+  } else if (isLocalMode || !isAuthEnabled) {
+    headers["Authorization"] = `Bearer local-guest-token`;
+  }
+  // Cloud sin sesión: sin Authorization (401 limpio) en vez de un token
+  // guest falso que el backend estricto rechaza igual.
 
   // Legacy keys
   const apiKey = localStorage.getItem("hal_openai_key");
