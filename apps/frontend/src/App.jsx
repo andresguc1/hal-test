@@ -1369,16 +1369,28 @@ function Dashboard({
   // CALLBACKS - Footer Actions
   // ========================================
 
+  // Cache the fallback "General Project" creation for the session:
+  // while the project list is empty/unavailable, every call used to
+  // create another duplicate project (17 accumulated in production
+  // during the window when /api/projects returned 401).
+  const generalProjectPromiseRef = React.useRef(null);
   const ensureProjectAndGetId = useCallback(async () => {
     if (currentProject?.id) return currentProject.id;
     if (projects && projects.length > 0) {
       loadProject(projects[0].id);
       return projects[0].id;
     }
-    const { project } = await createProject(
-      t("projects.default_name", "General Project"),
-    );
-    return project.id;
+    if (!generalProjectPromiseRef.current) {
+      generalProjectPromiseRef.current = createProject(
+        t("projects.default_name", "General Project"),
+      )
+        .then(({ project }) => project.id)
+        .catch((err) => {
+          generalProjectPromiseRef.current = null;
+          throw err;
+        });
+    }
+    return generalProjectPromiseRef.current;
   }, [currentProject, projects, loadProject, createProject, t]);
 
   // AI Generation Handler
