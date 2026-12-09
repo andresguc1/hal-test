@@ -10,6 +10,8 @@ import * as fsp from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { STORAGE_DIR } from '../config/paths.js';
+import { assertProjectAccess } from '../middlewares/projectAccess.js';
+import { isGuestAllowed } from '../config/env.js';
 
 // Bases permitidas para directorios indicados por el usuario. El propio
 // servidor vuelca los uploads multipart en os.tmpdir()/hal_test_imports
@@ -28,6 +30,35 @@ const validateImportPath = (dirPath) => {
     return ALLOWED_IMPORT_BASES.some(
         (base) => resolved === base || resolved.startsWith(base + path.sep),
     );
+};
+
+const isUnderTmpBase = (dirPath) => {
+    const resolved = path.resolve(dirPath);
+    return resolved === UPLOAD_TMP_BASE || resolved.startsWith(UPLOAD_TMP_BASE + path.sep);
+};
+
+// Server-filesystem directory imports are a local-dev feature: in strict
+// cloud mode an authenticated user must not scan cwd/STORAGE_DIR (other
+// tenants' project files live there). Multipart uploads land in
+// UPLOAD_TMP_BASE (server-generated) and remain allowed in every mode.
+// Returns true when the caller may proceed; otherwise responds.
+const assertServerDirectoryImport = (res, dirPath, { allowTemp = false } = {}) => {
+    if (allowTemp && isUnderTmpBase(dirPath)) return true;
+    if (!isGuestAllowed()) {
+        res.status(403).json({
+            success: false,
+            error: 'Directory import from server paths is disabled in cloud mode; upload files instead',
+        });
+        return false;
+    }
+    if (!validateImportPath(dirPath)) {
+        res.status(400).json({
+            success: false,
+            error: 'Directory path is outside allowed import bases',
+        });
+        return false;
+    }
+    return true;
 };
 
 const router = Router();
@@ -128,12 +159,7 @@ router.post('/import-directory', (req, res) => {
             });
         }
 
-        if (!validateImportPath(path)) {
-            return res.status(400).json({
-                success: false,
-                error: 'Directory path is outside allowed import bases',
-            });
-        }
+        if (!assertServerDirectoryImport(res, path)) return;
 
         const result = importService.importDirectory(path);
         console.log('[DEBUG] Import directory result:', {
@@ -236,12 +262,7 @@ router.post('/directory', upload.any(), async (req, res) => {
         }
         // Si tenemos un directorio, escanearlo
         else if (directoryPath) {
-            if (!validateImportPath(directoryPath)) {
-                return res.status(400).json({
-                    success: false,
-                    error: 'Directory path is outside allowed import bases',
-                });
-            }
+            if (!assertServerDirectoryImport(res, directoryPath)) return;
             const result = importService.importDirectory(directoryPath);
             console.log('[DEBUG] Import directory result:', {
                 total: result.total,
@@ -340,12 +361,7 @@ router.post('/directory-pom', upload.any(), async (req, res) => {
         }
 
         console.log('[DEBUG] Starting POM import for:', directoryPath);
-        if (!validateImportPath(directoryPath)) {
-            return res.status(400).json({
-                success: false,
-                error: 'Directory path is outside allowed import bases',
-            });
-        }
+        if (!assertServerDirectoryImport(res, directoryPath, { allowTemp: tempDirCreated })) return;
         const result = importService.importDirectoryWithPOM(directoryPath);
 
         console.log('[DEBUG] Import directory with POM result:', {
@@ -471,6 +487,11 @@ router.post('/flow-package/:projectId', async (req, res) => {
             return res
                 .status(400)
                 .json({ success: false, message: 'flow (with nodes) is required' });
+        }
+
+        const access = await assertProjectAccess(projectId, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ success: false, message: access.error });
         }
 
         transaction = await sequelize.transaction();

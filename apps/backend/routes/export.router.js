@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { exportService } from '../services/exporter/index.js';
 import { DesignPatternRegistry } from '../services/exporter/patterns/DesignPatternRegistry.js';
 import { Flow, Node, Edge } from '../database/init.js';
+import { assertProjectAccess } from '../middlewares/projectAccess.js';
 
 const router = Router();
 
@@ -13,6 +14,11 @@ router.post('/subflow', async (req, res) => {
             return res
                 .status(400)
                 .json({ success: false, message: 'flowId and projectId required' });
+        }
+
+        const access = await assertProjectAccess(projectId, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ success: false, message: access.error });
         }
 
         const flow = await Flow.findOne({
@@ -84,6 +90,15 @@ router.post('/code', async (req, res) => {
         }
 
         // Resolve components recursively if projectId is provided
+        // (reads other flows from DB — ownership required in strict cloud)
+        if (projectId) {
+            const access = await assertProjectAccess(projectId, req.user?.id);
+            if (!access.allowed) {
+                return res
+                    .status(access.statusCode)
+                    .json({ success: false, message: access.error });
+            }
+        }
         const resolvedFlow = projectId
             ? await exportService.resolveSubFlows(flow, projectId)
             : flow;

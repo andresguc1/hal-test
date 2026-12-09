@@ -5,8 +5,14 @@ import { pageObjectStore } from '../services/PageObjectStore.js';
 import { componentRegistry } from '../services/ComponentRegistry.js';
 import { flowResolver } from '../core/FlowResolver.js';
 import { Flow, Node, Edge, Project } from '../database/init.js';
+import { assertProjectAccess, requireProjectAccess } from '../middlewares/projectAccess.js';
 
 const router = Router();
+
+// All project-scoped disk routes require ownership/collaboration on
+// :projectId (strict cloud). Previously any authenticated user could
+// read/write/export any project's disk state by ID.
+router.use('/projects/:projectId', requireProjectAccess('projectId'));
 
 // ==========================================================
 // PROJECT DISK SYNC
@@ -97,6 +103,16 @@ router.post('/flows/:flowId/export', async (req, res) => {
         const { flowId } = req.params;
         const { projectId } = req.query;
 
+        const existingFlow = await Flow.findByPk(flowId, { attributes: ['id', 'projectId'] });
+        if (existingFlow) {
+            const access = await assertProjectAccess(existingFlow.projectId, req.user?.id);
+            if (!access.allowed) {
+                return res
+                    .status(access.statusCode)
+                    .json({ success: false, message: access.error });
+            }
+        }
+
         const result = await flowSerializer.exportJson(flowId, projectId);
 
         return res.json(result);
@@ -118,6 +134,11 @@ router.post('/flows/import', async (req, res) => {
                 success: false,
                 message: 'flowJson and projectId are required',
             });
+        }
+
+        const access = await assertProjectAccess(projectId, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ success: false, message: access.error });
         }
 
         const flow = await flowSerializer.importJson(flowJson, projectId);
@@ -305,7 +326,19 @@ router.delete('/projects/:projectId/components/:componentId', async (req, res) =
 router.post('/flows/:flowId/resolve', async (req, res) => {
     try {
         const { flowId } = req.params;
-        const { projectId } = req.body;
+        const { projectId: bodyProjectId } = req.body;
+
+        const existingFlow = await Flow.findByPk(flowId, { attributes: ['id', 'projectId'] });
+        const targetProjectId = bodyProjectId || existingFlow?.projectId;
+        if (targetProjectId) {
+            const access = await assertProjectAccess(targetProjectId, req.user?.id);
+            if (!access.allowed) {
+                return res
+                    .status(access.statusCode)
+                    .json({ success: false, message: access.error });
+            }
+        }
+        const projectId = targetProjectId;
 
         const flow = await Flow.findOne({
             where: { id: flowId, projectId },

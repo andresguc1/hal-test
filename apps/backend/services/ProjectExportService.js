@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
-import { Flow, Node, Edge, Canvas } from '../database/init.js';
+import { Flow, Node, Edge, Canvas, Project, CollaboratorRole } from '../database/init.js';
+import { isGuestAllowed } from '../config/env.js';
 
 const SECRET_PATTERNS = [/pass/i, /key/i, /token/i, /secret/i, /auth/i, /pwd/i];
 
@@ -70,7 +71,11 @@ class ProjectExportService {
         }
 
         // ---- 3. Collect external components (cross-project refs) ----
+        // Only include externals the requester may access: a planted
+        // reference to another user's flow must not exfiltrate it inside
+        // this project's ZIP. Denied refs are skipped (dangling on import).
         const externalFlowById = new Map();
+        let skippedExternalRefs = 0;
         for (const ref of crossProjectRefs) {
             if (!externalFlowById.has(ref.sourceFlowId)) {
                 const external = await Flow.findOne({
@@ -81,6 +86,14 @@ class ProjectExportService {
                     ],
                 });
                 if (external) {
+                    const canAccess = await this._canAccessProjectOfFlow(
+                        external.projectId,
+                        options.userId,
+                    );
+                    if (!canAccess) {
+                        skippedExternalRefs++;
+                        continue;
+                    }
                     externalFlowById.set(external.id, external.toJSON());
                 }
             }
@@ -172,8 +185,26 @@ class ProjectExportService {
                 flowCount: flowFiles.length,
                 componentCount: externalComponents.length,
                 crossProjectRefs: externalComponents.length > 0,
+                skippedExternalRefs,
             },
         };
+    }
+
+    /**
+     * Whether `userId` may read flows belonging to `projectId`:
+     * guest/local bypass, owner, collaborator, or legacy null-owner
+     * (mirrors middlewares/projectAccess.js semantics).
+     */
+    async _canAccessProjectOfFlow(projectId, userId) {
+        if (isGuestAllowed() || !projectId) return true;
+        const project = await Project.findByPk(projectId, { attributes: ['id', 'userId'] });
+        if (!project || project.userId === null || project.userId === undefined) return true;
+        if (project.userId === userId) return true;
+        const collab = await CollaboratorRole.findOne({
+            where: { projectId, userId },
+            attributes: ['id'],
+        });
+        return Boolean(collab);
     }
 
     /**
@@ -218,6 +249,18 @@ class ProjectExportService {
             if (Array.isArray(obj)) {
                 for (const item of obj) walk(item);
                 return;
+            }
+            // Header-style secret carriers: [{ name: 'Authorization', value: 'Bearer …' }]
+            // The secret hides in a *value* under an innocuous key, so the
+            // key-based stripping below misses it. Blank value fields when
+            // the entry's name looks like a credential header.
+            if (
+                typeof obj.name === 'string' &&
+                /authorization|api[-_]?key|password|passwd|secret|token/i.test(obj.name)
+            ) {
+                for (const field of ['value', 'val', 'content', 'data']) {
+                    if (typeof obj[field] === 'string') obj[field] = '';
+                }
             }
             for (const [key, value] of Object.entries(obj)) {
                 if (SECRET_PATTERNS.some((p) => p.test(key))) {

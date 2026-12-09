@@ -20,7 +20,7 @@ import multer from 'multer';
 import fs from 'fs';
 import * as fsp from 'fs/promises';
 import path from 'path';
-import { isGuestAllowed } from '../config/env.js';
+import { assertProjectAccess, assertProjectOwner } from '../middlewares/projectAccess.js';
 
 const router = Router();
 
@@ -75,65 +75,7 @@ const detachFlowReferences = async (flowIds, transaction) => {
     });
 };
 
-/**
- * Verifica que el usuario autenticado tenga acceso al proyecto.
- * Acceso permitido si: es el owner (project.userId === userId)
- * o es colaborador (CollaboratorRole existe para ese projectId + userId).
- * Devuelve { allowed, project, statusCode, error }.
- */
-const assertProjectAccess = async (projectId, userId) => {
-    const project = await Project.findByPk(projectId);
-    if (!project) {
-        return { allowed: false, project: null, statusCode: 404, error: 'Project not found' };
-    }
-    // Modo local/dev/invitado: sin ownership que hacer cumplir (mismo
-    // criterio que auth.middleware). En cloud estricto sí se exige.
-    // Proyectos legacy sin userId (creados antes de ownership) quedan
-    // accesibles a cualquier usuario autenticado para no brickear datos.
-    if (isGuestAllowed() || project.userId === null || project.userId === undefined) {
-        return { allowed: true, project };
-    }
-    if (project.userId === userId) {
-        return { allowed: true, project };
-    }
-    const collab = await CollaboratorRole.findOne({
-        where: { projectId, userId },
-    });
-    if (collab) {
-        return { allowed: true, project };
-    }
-    return {
-        allowed: false,
-        project,
-        statusCode: 403,
-        error: 'Forbidden: access to this project is denied',
-    };
-};
-
-/**
- * Como assertProjectAccess pero solo el owner (o el bypass local/invitado,
- * o proyectos legacy sin userId). Para gestionar collaborators: un
- * colaborador viewer/editor no debe poder invitarse a sí mismo ni
- * expulsar a otros en cloud estricto.
- */
-const assertProjectOwner = async (projectId, userId) => {
-    const access = await assertProjectAccess(projectId, userId);
-    if (!access.allowed) return access;
-    if (
-        !isGuestAllowed() &&
-        access.project.userId !== null &&
-        access.project.userId !== undefined &&
-        access.project.userId !== userId
-    ) {
-        return {
-            allowed: false,
-            project: access.project,
-            statusCode: 403,
-            error: 'Forbidden: only the project owner can manage collaborators',
-        };
-    }
-    return access;
-};
+// assertProjectAccess / assertProjectOwner live in middlewares/projectAccess.js
 
 // Helper to get Project with full flow stats (nodeCount)
 const getProjectWithFlowStats = async (projectId) => {
@@ -702,7 +644,10 @@ router.get('/projects/:id/export', async (req, res) => {
         }
         const sanitize = req.query.sanitize !== 'false';
 
-        const result = await projectExportService.exportProject(id, { sanitize });
+        const result = await projectExportService.exportProject(id, {
+            sanitize,
+            userId: req.user?.id,
+        });
 
         res.setHeader('Content-Type', 'application/zip');
         res.setHeader('Content-Disposition', `attachment; filename="${result.fileName}"`);
@@ -726,7 +671,10 @@ router.get('/projects/:id/export/json', async (req, res) => {
         }
         const sanitize = req.query.sanitize !== 'false';
 
-        const { zip } = await projectExportService.exportProject(id, { sanitize });
+        const { zip } = await projectExportService.exportProject(id, {
+            sanitize,
+            userId: req.user?.id,
+        });
 
         // Extract the important parts as a plain JSON object
         const manifest = JSON.parse(await zip.file('manifest.json').async('string'));
@@ -788,6 +736,14 @@ router.post('/projects/import', upload.single('file'), async (req, res) => {
         const userId = req.user?.id || null;
         const targetProjectId = req.body?.targetProjectId || null;
         const targetName = req.body?.name || null;
+
+        if (targetProjectId) {
+            const access = await assertProjectAccess(targetProjectId, req.user?.id);
+            if (!access.allowed) {
+                await fsp.unlink(uploadedFile.path).catch(() => {});
+                return res.status(access.statusCode).json({ error: access.error });
+            }
+        }
 
         const result = await projectImportService.importProject(buffer, {
             targetProjectId: targetProjectId || null,
@@ -858,6 +814,12 @@ router.post('/projects/import/json', async (req, res) => {
         const buffer = await zip.generateAsync({ type: 'nodebuffer' });
 
         const userId = req.user?.id || null;
+        if (targetProjectId) {
+            const access = await assertProjectAccess(targetProjectId, req.user?.id);
+            if (!access.allowed) {
+                return res.status(access.statusCode).json({ error: access.error });
+            }
+        }
         const result = await projectImportService.importProject(buffer, {
             targetProjectId: targetProjectId || null,
             targetName: name || project.name,
@@ -965,6 +927,16 @@ router.post('/projects/:projectId/flows/import-subflow', async (req, res) => {
             if (!sourceFlow) {
                 await transaction.rollback();
                 return res.status(404).json({ success: false, error: 'Source flow not found' });
+            }
+            // Cross-project reads require access to the SOURCE project too:
+            // otherwise any authenticated user could clone another user's
+            // flow into their own project by ID (IDOR exfiltration).
+            const sourceAccess = await assertProjectAccess(sourceFlow.projectId, req.user?.id);
+            if (!sourceAccess.allowed) {
+                await transaction.rollback();
+                return res
+                    .status(sourceAccess.statusCode)
+                    .json({ success: false, error: sourceAccess.error });
             }
             subflowName = customName || `Subflow - ${sourceFlow.name}`;
             sourceNodes = sourceFlow.nodes.map((n) => n.toJSON());

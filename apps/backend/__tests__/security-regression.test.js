@@ -162,12 +162,12 @@ describe('CSP supabase connect origin', () => {
         expect(supabaseConnectOrigins).toEqual(['https://example.supabase.co']);
     });
 
-    it('falls back to VITE_SUPABASE_URL and dedupes', async () => {
+    it('ignores VITE_SUPABASE_URL (frontend-only var, never read on server)', async () => {
         delete process.env.SUPABASE_URL;
         process.env.VITE_SUPABASE_URL = 'https://example.supabase.co';
         vi.resetModules();
         const { supabaseConnectOrigins } = await import('../middlewares/security.js');
-        expect(supabaseConnectOrigins).toEqual(['https://example.supabase.co']);
+        expect(supabaseConnectOrigins).toEqual([]);
     });
 
     it('is empty (no wildcard) when Supabase is not configured', async () => {

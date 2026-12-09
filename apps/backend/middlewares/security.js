@@ -8,20 +8,18 @@ import rateLimit from 'express-rate-limit';
 // -------------------------------------------------------------
 // El frontend se conecta directo a Supabase (auth/rest/realtime) desde el
 // navegador, así que su origen exacto tiene que estar en connect-src. Se
-// deriva de SUPABASE_URL (backend) o VITE_SUPABASE_URL (build del frontend)
-// en vez de reabrir el comodín https: que la auditoría cerró. Sin envs
-// configuradas, connect-src queda solo con 'self'/ws/wss/blob (local/dev).
-export const supabaseConnectOrigins = [
-    ...new Set(
-        [process.env.SUPABASE_URL, process.env.VITE_SUPABASE_URL].filter(Boolean).flatMap((raw) => {
-            try {
-                return [new URL(raw).origin];
-            } catch {
-                return [];
-            }
-        }),
-    ),
-];
+// deriva de SUPABASE_URL (backend; obligatoria en cloud estricto) en vez
+// de reabrir el comodín https: que la auditoría cerró. Nunca se lee
+// VITE_SUPABASE_URL acá: las VITE_* son del build del frontend y el
+// chequeo estático prohíbe consultarlas en el servidor. Sin SUPABASE_URL,
+// connect-src queda solo con 'self'/ws/wss/blob (local/dev).
+export const supabaseConnectOrigins = (() => {
+    try {
+        return process.env.SUPABASE_URL ? [new URL(process.env.SUPABASE_URL).origin] : [];
+    } catch {
+        return [];
+    }
+})();
 /**
  * Middleware de Helmet para configurar cabeceras HTTP de seguridad.
  * Ayuda a prevenir ataques como XSS, inyección de scripts, y clics secuestrados.

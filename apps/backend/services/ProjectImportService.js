@@ -4,6 +4,14 @@ import { Flow, Node, Edge, Canvas } from '../database/init.js';
 import sequelize from '../database/index.js';
 import { ensureUniqueFlow } from './FlowDeduplicator.js';
 
+// ZIP-bomb guards: the upload itself is capped by multer, but a small
+// compressed archive can expand to gigabytes in memory. Bound entry
+// count, per-entry declared size, and total declared size up front, and
+// re-check cumulative bytes actually read while parsing.
+const MAX_ZIP_ENTRIES = 1000;
+const MAX_ENTRY_BYTES = 25 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 200 * 1024 * 1024;
+
 class ProjectImportService {
     /**
      * Import a project from a HAL zip package.
@@ -25,12 +33,42 @@ class ProjectImportService {
 
         const zip = await JSZip.loadAsync(buffer);
 
+        // ---- 0. Size/entry guards (before reading any entry) ----
+        const allEntries = Object.values(zip.files);
+        if (allEntries.length > MAX_ZIP_ENTRIES) {
+            throw new Error(
+                `ZIP exceeds maximum entry count (${allEntries.length} > ${MAX_ZIP_ENTRIES})`,
+            );
+        }
+        let declaredTotal = 0;
+        for (const entry of allEntries) {
+            const declared = entry._data?.uncompressedSize;
+            if (typeof declared === 'number') {
+                if (declared > MAX_ENTRY_BYTES) {
+                    throw new Error(`ZIP entry ${entry.name} exceeds maximum size`);
+                }
+                declaredTotal += declared;
+                if (declaredTotal > MAX_TOTAL_BYTES) {
+                    throw new Error('ZIP exceeds maximum total uncompressed size');
+                }
+            }
+        }
+        let readBytes = 0;
+        const readEntryText = async (entry) => {
+            const text = await entry.async('string');
+            readBytes += Buffer.byteLength(text);
+            if (readBytes > MAX_TOTAL_BYTES) {
+                throw new Error('ZIP exceeds maximum total uncompressed size');
+            }
+            return text;
+        };
+
         // ---- 1. Validate manifest ----
         const manifestFile = zip.file('manifest.json');
         let manifest = null;
         if (manifestFile) {
             try {
-                manifest = JSON.parse(await manifestFile.async('string'));
+                manifest = JSON.parse(await readEntryText(manifestFile));
             } catch (e) {
                 throw new Error('Invalid manifest.json in package');
             }
@@ -49,7 +87,7 @@ class ProjectImportService {
 
         let sourceProject;
         try {
-            sourceProject = JSON.parse(await projectFile.async('string'));
+            sourceProject = JSON.parse(await readEntryText(projectFile));
         } catch (e) {
             throw new Error('Invalid project.json in package');
         }
@@ -61,7 +99,7 @@ class ProjectImportService {
         const extFile = zip.file('external-refs.json');
         if (extFile) {
             try {
-                externalRefs = JSON.parse(await extFile.async('string'));
+                externalRefs = JSON.parse(await readEntryText(extFile));
             } catch (e) {
                 warnings.push('Ignored invalid external-refs.json');
             }
@@ -143,7 +181,7 @@ class ProjectImportService {
 
             for (const entry of flowEntries) {
                 try {
-                    const flow = JSON.parse(await entry.async('string'));
+                    const flow = JSON.parse(await readEntryText(entry));
                     if (flow && flow.id) {
                         sourceFlows.set(flow.id, flow);
                         sourceFlowIds.add(flow.id);
@@ -158,7 +196,7 @@ class ProjectImportService {
             const allSourceFlows = new Map(sourceFlows);
             for (const entry of extEntries) {
                 try {
-                    const flow = JSON.parse(await entry.async('string'));
+                    const flow = JSON.parse(await readEntryText(entry));
                     if (flow && flow.id) {
                         allSourceFlows.set(flow.id, flow);
                         externalSourceIds.add(flow.id);

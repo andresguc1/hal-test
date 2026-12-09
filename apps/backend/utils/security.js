@@ -13,5 +13,7 @@ export const isSafePath = (targetPath, baseDir = STORAGE_DIR) => {
     const resolvedPath = path.resolve(targetPath);
     const resolvedBase = path.resolve(baseDir);
 
-    return resolvedPath.startsWith(resolvedBase);
+    // Require a separator boundary: a bare startsWith(base) also accepts
+    // sibling paths like `${base}-evil/...` for a base of `${base}`.
+    return resolvedPath === resolvedBase || resolvedPath.startsWith(resolvedBase + path.sep);
 };

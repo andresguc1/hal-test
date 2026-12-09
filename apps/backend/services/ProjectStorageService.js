@@ -24,6 +24,19 @@ class ProjectStorageService {
      * Returns the root directory for a project on disk.
      */
     getProjectDir(projectId) {
+        // projectId comes from route params: it must be a single path
+        // segment, never a traversal like "../..".
+        if (
+            !projectId ||
+            typeof projectId !== 'string' ||
+            projectId.includes('/') ||
+            projectId.includes('\\') ||
+            projectId.includes('\0') ||
+            projectId === '..' ||
+            projectId === '.'
+        ) {
+            throw new Error(`Invalid project id: ${projectId}`);
+        }
         return path.join(PROJECTS_DIR, projectId);
     }
 
@@ -34,7 +47,7 @@ class ProjectStorageService {
         const resolved = path.resolve(this.getProjectDir(projectId), relativePath);
         const projectDir = this.getProjectDir(projectId);
 
-        if (!resolved.startsWith(projectDir)) {
+        if (resolved !== projectDir && !resolved.startsWith(projectDir + path.sep)) {
             throw new Error(`Path traversal detected: ${relativePath}`);
         }
 
@@ -188,13 +201,26 @@ class ProjectStorageService {
         return project;
     }
 
+    /**
+     * Resolve relativePath inside baseDir, rejecting traversal escapes
+     * (including sibling-prefix tricks via the separator boundary).
+     */
+    _resolveWithin(baseDir, relativePath) {
+        const resolvedBase = path.resolve(baseDir);
+        const resolved = path.resolve(resolvedBase, relativePath);
+        if (resolved !== resolvedBase && !resolved.startsWith(resolvedBase + path.sep)) {
+            throw new Error(`Path traversal detected: ${relativePath}`);
+        }
+        return resolved;
+    }
+
     // ── Atomic File I/O ───────────────────────────────────────
 
     /**
      * Writes a JSON file with atomic write (write to .tmp then rename).
      */
     async _writeJson(baseDir, relativePath, data) {
-        const filePath = path.join(baseDir, relativePath);
+        const filePath = this._resolveWithin(baseDir, relativePath);
         const dir = path.dirname(filePath);
         const tmpPath = `${filePath}.tmp`;
 
@@ -210,7 +236,7 @@ class ProjectStorageService {
      * Reads and parses a JSON file.
      */
     async _readJson(baseDir, relativePath) {
-        const filePath = path.join(baseDir, relativePath);
+        const filePath = this._resolveWithin(baseDir, relativePath);
         const content = fs.readFileSync(filePath, 'utf-8');
         return JSON.parse(content);
     }
