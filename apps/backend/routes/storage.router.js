@@ -62,7 +62,7 @@ router.post('/projects/:projectId/sync', async (req, res) => {
 router.get('/projects/:projectId/status', async (req, res) => {
     try {
         const { projectId } = req.params;
-        const exists = projectStorageService.fileExists(projectId, 'project.json');
+        const exists = await projectStorageService.fileExists(projectId, 'project.json');
 
         if (!exists) {
             return res.json({
