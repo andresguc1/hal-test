@@ -10,10 +10,16 @@
 
 export default {
     async up(queryInterface) {
-        await queryInterface.sequelize.query(
-            'PRAGMA journal_mode=DELETE; SELECT count(*) AS node_count FROM "Nodes"',
-        );
-        console.log('✅ Migration 20261021000000: validation passed (SQLite safe)');
+        const sequelize = queryInterface.sequelize;
+        // PRAGMA es sintaxis exclusiva de SQLite: en PostgreSQL (Render)
+        // aborta el arranque con `syntax error at or near "PRAGMA"`. La
+        // validación es solo un COUNT, así que en PG alcanza el SELECT.
+        const sql =
+            sequelize.getDialect() === 'sqlite'
+                ? 'PRAGMA journal_mode=DELETE; SELECT count(*) AS node_count FROM "Nodes"'
+                : 'SELECT count(*) AS node_count FROM "Nodes"';
+        await sequelize.query(sql);
+        console.log('✅ Migration 20261021000000: validation passed');
     },
 
     async down() {

@@ -16,9 +16,12 @@ class AIUsageService {
     async _model() {
         try {
             const { default: AIUsageLog } = await import('../database/models/AIUsageLog.js');
+            // describeTable es portable (SQLite y PostgreSQL); sqlite_master
+            // no existe en PG y forzaría un sync() en cada llamada.
             const exists = await AIUsageLog.sequelize
-                .query(`SELECT name FROM sqlite_master WHERE type='table' AND name='ai_usage_log'`)
-                .then(([rows]) => rows.length > 0)
+                .getQueryInterface()
+                .describeTable('ai_usage_log')
+                .then(() => true)
                 .catch(() => false);
 
             if (!exists) {
