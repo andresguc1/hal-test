@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { expressionEngine } from '../services/ExpressionEngine.js';
-import { validateCriticalEnv } from '../config/env.js';
+import { validateCriticalEnv, isGuestAllowed, isStrictEnv } from '../config/env.js';
 
 // --- ExpressionEngine: longitud máxima de expresión ---
 describe('ExpressionEngine length cap', () => {
@@ -83,6 +83,7 @@ describe('validateCriticalEnv', () => {
         delete process.env.HALTEST_MODE;
         delete process.env.HAL_CLI_MODE;
         delete process.env.AUTH_ENABLED;
+        delete process.env.DATABASE_URL;
         delete process.env.SUPABASE_URL;
         delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 
@@ -97,6 +98,25 @@ describe('validateCriticalEnv', () => {
         expect(result.missing).toEqual([]);
         expect(exitSpy).not.toHaveBeenCalled();
         exitSpy.mockRestore();
+    });
+
+    it('treats DATABASE_URL as strict cloud even without NODE_ENV/HALTEST_MODE', () => {
+        // Servicio creado a mano en Render sin NODE_ENV/HALTEST_MODE: sin
+        // esta señal, isGuestAllowed() dejaba pasar a todos como guest y
+        // el JWT nunca se verificaba, también con credenciales válidas en
+        // el navegador (login aparente que no autentica contra la API).
+        delete process.env.NODE_ENV;
+        delete process.env.HALTEST_MODE;
+        delete process.env.HAL_CLI_MODE;
+        delete process.env.AUTH_ENABLED;
+        process.env.DATABASE_URL = 'postgres://user:pass@host/db';
+
+        expect(isStrictEnv()).toBe(true);
+        expect(isGuestAllowed()).toBe(false);
+
+        delete process.env.DATABASE_URL;
+        expect(isStrictEnv()).toBe(false);
+        expect(isGuestAllowed()).toBe(true);
     });
 
     it('respects AUTH_ENABLED=false set after import (dynamic env read)', () => {

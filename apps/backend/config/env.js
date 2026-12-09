@@ -5,8 +5,9 @@
 // - Local/dev (default: `pnpm dev`, tests, CLI): NO se exige Supabase.
 //   Sin credenciales se avisa y la app corre en modo invitado. Nada de
 //   process.exit: un `pnpm dev` en una máquina nueva debe arrancar.
-// - Cloud/producción (NODE_ENV=production, o HALTEST_MODE=cloud|staging,
-//   que es lo que fijan render.yaml y docker-compose.yml): fail-fast.
+// - Cloud/producción (NODE_ENV=production, HALTEST_MODE=cloud|staging, o
+//   DATABASE_URL presente — lo que fijan render.yaml y docker-compose.yml):
+//   fail-fast.
 //   Sin SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY no se arranca, para no
 //   servir auth silenciosamente degradado como "invitado".
 // - AUTH_ENABLED=false (explícito en apps/backend/.env): invitado siempre,
@@ -18,10 +19,15 @@
 // nunca vería AUTH_ENABLED=false definido solo en el archivo .env.
 
 // Cloud/prod: único modo donde faltan secretos hacen process.exit(1).
+// DATABASE_URL presente también cuenta como desplegado: es la misma
+// señal que database/index.js usa para elegir PostgreSQL, y cubre el
+// caso de un servicio creado a mano en Render sin NODE_ENV/HALTEST_MODE
+// (si no, auth quedaría en bypass guest permanente en producción).
 export const isStrictEnv = () =>
     process.env.NODE_ENV === 'production' ||
     process.env.HALTEST_MODE === 'cloud' ||
-    process.env.HALTEST_MODE === 'staging';
+    process.env.HALTEST_MODE === 'staging' ||
+    Boolean(process.env.DATABASE_URL);
 
 // Local/CLI/invitado explícito, o simplemente "no es modo estricto":
 // en cualquiera de estos casos el acceso invitado está permitido.
