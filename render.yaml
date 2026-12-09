@@ -5,7 +5,7 @@ services:
     runtime: node
     region: oregon
     plan: free
-    buildCommand: pnpm install --frozen-lockfile && pnpm build:monolith && npx playwright install chromium
+    buildCommand: pnpm install --prod=false --frozen-lockfile && pnpm build:monolith && npx playwright install chromium
     startCommand: pnpm start
     envVars:
       - key: NODE_ENV
@@ -25,7 +25,7 @@ services:
     runtime: node
     region: oregon
     plan: free
-    buildCommand: pnpm install --frozen-lockfile && pnpm build:monolith && npx playwright install chromium
+    buildCommand: pnpm install --prod=false --frozen-lockfile && pnpm build:monolith && npx playwright install chromium
     startCommand: pnpm start
     envVars:
       - key: NODE_ENV
