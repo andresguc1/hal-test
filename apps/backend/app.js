@@ -365,9 +365,11 @@ app.use(
         },
     }),
 );
-app.get('/app', (req, res) => {
-    res.redirect('/app/');
-});
+// NOTE: no explicit GET /app -> /app/ redirect route here. express.static
+// above already 301s the bare directory request, and Express routing is
+// non-strict by default, so app.get('/app') also matched '/app/' and
+// redirected it to itself forever (ERR_TOO_MANY_REDIRECTS), shadowing the
+// SPA fallback below.
 
 // Use a regex for the app SPA fallback - PUBLIC
 app.get(/\/app($|\/.*)/, (req, res, next) => {
