@@ -116,3 +116,45 @@ describe('validateCriticalEnv', () => {
         expect(result.missing).not.toContain('SUPABASE_URL');
     });
 });
+
+// --- CSP connect-src: el origen de Supabase tiene que estar permitido ---
+// Sin esto, el navegador bloquea login/refresh contra *.supabase.co en
+// producción ("Refused to connect because it violates CSP") y no hay
+// autenticación cloud posible. El origen se deriva del env al importar.
+describe('CSP supabase connect origin', () => {
+    const originalEnv = { ...process.env };
+
+    afterEach(() => {
+        for (const key of Object.keys(process.env)) {
+            if (!(key in originalEnv)) delete process.env[key];
+        }
+        for (const [key, value] of Object.entries(originalEnv)) {
+            process.env[key] = value;
+        }
+        vi.resetModules();
+    });
+
+    it('includes the exact SUPABASE_URL origin when configured', async () => {
+        process.env.SUPABASE_URL = 'https://example.supabase.co/';
+        delete process.env.VITE_SUPABASE_URL;
+        vi.resetModules();
+        const { supabaseConnectOrigins } = await import('../middlewares/security.js');
+        expect(supabaseConnectOrigins).toEqual(['https://example.supabase.co']);
+    });
+
+    it('falls back to VITE_SUPABASE_URL and dedupes', async () => {
+        delete process.env.SUPABASE_URL;
+        process.env.VITE_SUPABASE_URL = 'https://example.supabase.co';
+        vi.resetModules();
+        const { supabaseConnectOrigins } = await import('../middlewares/security.js');
+        expect(supabaseConnectOrigins).toEqual(['https://example.supabase.co']);
+    });
+
+    it('is empty (no wildcard) when Supabase is not configured', async () => {
+        delete process.env.SUPABASE_URL;
+        delete process.env.VITE_SUPABASE_URL;
+        vi.resetModules();
+        const { supabaseConnectOrigins } = await import('../middlewares/security.js');
+        expect(supabaseConnectOrigins).toEqual([]);
+    });
+});

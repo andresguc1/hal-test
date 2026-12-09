@@ -6,6 +6,22 @@ import rateLimit from 'express-rate-limit';
 // -------------------------------------------------------------
 // 1. HELMET: Configuración de Cabeceras de Seguridad
 // -------------------------------------------------------------
+// El frontend se conecta directo a Supabase (auth/rest/realtime) desde el
+// navegador, así que su origen exacto tiene que estar en connect-src. Se
+// deriva de SUPABASE_URL (backend) o VITE_SUPABASE_URL (build del frontend)
+// en vez de reabrir el comodín https: que la auditoría cerró. Sin envs
+// configuradas, connect-src queda solo con 'self'/ws/wss/blob (local/dev).
+export const supabaseConnectOrigins = [
+    ...new Set(
+        [process.env.SUPABASE_URL, process.env.VITE_SUPABASE_URL].filter(Boolean).flatMap((raw) => {
+            try {
+                return [new URL(raw).origin];
+            } catch {
+                return [];
+            }
+        }),
+    ),
+];
 /**
  * Middleware de Helmet para configurar cabeceras HTTP de seguridad.
  * Ayuda a prevenir ataques como XSS, inyección de scripts, y clics secuestrados.
@@ -34,8 +50,9 @@ export const helmetMiddleware = helmet({
             ],
             fontSrc: ["'self'", 'https://rsms.me', 'https://fonts.gstatic.com'],
             imgSrc: ["'self'", 'data:', 'https:', 'blob:'],
-            // Conectar a Playwright o a otros servicios. Sin comodines http://https:// abiertos.
-            connectSrc: ["'self'", 'ws:', 'wss:', 'blob:'],
+            // Conectar a Playwright o a otros servicios. Sin comodines http://https:// abiertos;
+            // solo el origen exacto de Supabase (arriba) además de 'self'/ws/wss/blob.
+            connectSrc: ["'self'", 'ws:', 'wss:', 'blob:', ...supabaseConnectOrigins],
             mediaSrc: ["'self'", 'blob:', 'http:', 'https:'],
         },
     },
