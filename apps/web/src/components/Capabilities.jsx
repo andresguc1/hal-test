@@ -1,14 +1,6 @@
 import React from "react";
 import { motion as Motion } from "framer-motion";
-import {
-  Workflow,
-  Gauge,
-  ShieldCheck,
-  Cpu,
-  Bot,
-  Shield,
-  Key,
-} from "lucide-react";
+import { Workflow, Gauge, ShieldCheck, Bot, Shield, Key } from "lucide-react";
 
 const CAPABILITIES = [
   {
@@ -53,20 +45,6 @@ const CAPABILITIES = [
       "Compliance reports wired into your pipeline",
     ],
   },
-  {
-    icon: Cpu,
-    accent: "text-violet-400",
-    ring: "hover:border-violet-500/40",
-    glow: "bg-violet-500/10",
-    title: "TollAI Defense",
-    tagline: "Cognitive toll against autonomous agents.",
-    points: [
-      "Proof-of-work challenge (14-bit difficulty ~450ms)",
-      "Dwell time verification (1.5s minimum human delay)",
-      "Session binding with httpOnly cookies",
-      "Zero-config integration on landing page",
-    ],
-  },
 ];
 
 export default function Capabilities() {
@@ -82,7 +60,7 @@ export default function Capabilities() {
           viewport={{ once: true }}
           className="text-xs font-bold uppercase tracking-[0.3em] text-hal-primary-400 mb-4"
         >
-          One platform · Four disciplines
+          One platform · Three disciplines
         </Motion.p>
         <Motion.h2
           initial={{ opacity: 0, y: 20 }}
@@ -108,7 +86,7 @@ export default function Capabilities() {
         </Motion.p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {CAPABILITIES.map((cap, i) => (
           <Motion.div
             key={cap.title}

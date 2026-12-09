@@ -88,7 +88,7 @@ export default function RunHistoryPanel({
     if (!window.confirm(t("history.clear_confirm"))) return;
     try {
       setIsDeleting(true);
-      const res = await api.delete("/runs");
+      const res = await api.delete("/runs", { confirm: true });
       if (res.success) {
         setSelectedRunId(null);
         onSelectRun(null);

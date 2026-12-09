@@ -50,6 +50,9 @@
     />
     <link rel="manifest" href="./site.webmanifest" />
     <meta name="theme-color" content="#0f172a" />
+    <!-- CSP: este script inline se permite por hash sha256 en
+         apps/backend/middlewares/security.js. Si cambia el contenido,
+         recalcular el hash o producción lo bloqueará. -->
     <script>
       (function () {
         try {
@@ -65,20 +68,11 @@
         } catch (e) {}
       })();
     </script>
-    <script type="module" crossorigin src="/app/assets/index-BqRdefQS.js"></script>
-    <link rel="stylesheet" crossorigin href="/app/assets/index-Bi_cb05X.css">
+    <script type="module" crossorigin src="/app/assets/index-DZlhhYTf.js"></script>
+    <link rel="stylesheet" crossorigin href="/app/assets/index-iLvb2IMD.css">
   </head>
 
   <body>
     <div id="root"></div>
-    <script>
-      // Loaded at runtime so Vite's `/app/` base does not rewrite the root path.
-      (function () {
-        var s = document.createElement("script");
-        s.src = "/tollai/client.js";
-        s.defer = true;
-        document.head.appendChild(s);
-      })();
-    </script>
   </body>
 </html>
