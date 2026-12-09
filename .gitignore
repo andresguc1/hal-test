@@ -38,6 +38,11 @@ yarn-error.log*
 .env.test.local
 .env.production.local
 
+# Encryption keys and key vault (never versioned)
+*.key
+.master.key
+secure_keys.json
+
 # IDEs and editors
 .vscode/
 .idea/

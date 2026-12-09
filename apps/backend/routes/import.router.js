@@ -6,19 +6,41 @@ import { Flow, Node, Edge } from '../database/init.js';
 import { ensureUniqueFlow } from '../services/FlowDeduplicator.js';
 import multer from 'multer';
 import fs from 'fs';
+import * as fsp from 'fs/promises';
+import os from 'os';
 import path from 'path';
+import { STORAGE_DIR } from '../config/paths.js';
+
+// Bases permitidas para directorios indicados por el usuario. El propio
+// servidor vuelca los uploads multipart en os.tmpdir()/hal_test_imports
+// (ver multer dest y /directory-pom), así que esa ruta SIEMPRE debe estar
+// permitida o todo upload legítimo termina en 400.
+const UPLOAD_TMP_BASE = path.resolve(os.tmpdir(), 'hal_test_imports');
+const ALLOWED_IMPORT_BASES = [
+    path.resolve(process.cwd()),
+    path.resolve(STORAGE_DIR),
+    UPLOAD_TMP_BASE,
+];
+
+const validateImportPath = (dirPath) => {
+    if (!dirPath || typeof dirPath !== 'string') return false;
+    const resolved = path.resolve(dirPath);
+    return ALLOWED_IMPORT_BASES.some(
+        (base) => resolved === base || resolved.startsWith(base + path.sep),
+    );
+};
 
 const router = Router();
 
 // Configure multer to handle file uploads
 const upload = multer({
-    dest: '/tmp/hal_test_imports',
+    dest: UPLOAD_TMP_BASE,
     limits: { fileSize: 50 * 1024 * 1024 }, // 50MB max
 });
 
 // Ensure the temporary directory exists
-if (!fs.existsSync('/tmp/hal_test_imports')) {
-    fs.mkdirSync('/tmp/hal_test_imports', { recursive: true });
+if (!fs.existsSync(UPLOAD_TMP_BASE)) {
+    fs.mkdirSync(UPLOAD_TMP_BASE, { recursive: true });
 }
 
 // Health check for the import router
@@ -106,6 +128,13 @@ router.post('/import-directory', (req, res) => {
             });
         }
 
+        if (!validateImportPath(path)) {
+            return res.status(400).json({
+                success: false,
+                error: 'Directory path is outside allowed import bases',
+            });
+        }
+
         const result = importService.importDirectory(path);
         console.log('[DEBUG] Import directory result:', {
             total: result.total,
@@ -144,7 +173,7 @@ router.post('/directory', upload.any(), async (req, res) => {
                 filesToProcess.push({
                     path: file.path,
                     originalName: file.originalname,
-                    content: fs.readFileSync(file.path, 'utf-8'),
+                    content: await fsp.readFile(file.path, 'utf-8'),
                 });
             }
         }
@@ -191,7 +220,7 @@ router.post('/directory', upload.any(), async (req, res) => {
 
                 // Clean up temporary file
                 try {
-                    fs.unlinkSync(file.path);
+                    await fsp.unlink(file.path);
                 } catch (cleanupErr) {
                     console.warn('[WARN] Could not delete temp file:', file.path);
                 }
@@ -207,6 +236,12 @@ router.post('/directory', upload.any(), async (req, res) => {
         }
         // Si tenemos un directorio, escanearlo
         else if (directoryPath) {
+            if (!validateImportPath(directoryPath)) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'Directory path is outside allowed import bases',
+                });
+            }
             const result = importService.importDirectory(directoryPath);
             console.log('[DEBUG] Import directory result:', {
                 total: result.total,
@@ -231,13 +266,13 @@ router.post('/directory', upload.any(), async (req, res) => {
 
         // Clean up temporary files in case of error
         if (req.files) {
-            req.files.forEach((file) => {
+            for (const file of req.files) {
                 try {
-                    fs.unlinkSync(file.path);
+                    await fsp.unlink(file.path);
                 } catch (cleanupErr) {
                     console.warn('[WARN] Could not delete temp file:', file.path);
                 }
-            });
+            }
         }
 
         res.status(500).json({
@@ -265,8 +300,8 @@ router.post('/directory-pom', upload.any(), async (req, res) => {
         if (req.files && req.files.length > 0) {
             // Crear un directorio temporal único
             const timestamp = Date.now();
-            tempDirPath = path.join('/tmp/hal_test_imports', `pom_${timestamp}`);
-            fs.mkdirSync(tempDirPath, { recursive: true });
+            tempDirPath = path.join(UPLOAD_TMP_BASE, `pom_${timestamp}`);
+            await fsp.mkdir(tempDirPath, { recursive: true });
             tempDirCreated = true;
             console.log('[DEBUG] Created temporary POM directory:', tempDirPath);
 
@@ -274,10 +309,10 @@ router.post('/directory-pom', upload.any(), async (req, res) => {
             for (const file of req.files) {
                 const destPath = path.join(tempDirPath, file.originalname);
                 const destDir = path.dirname(destPath);
-                if (!fs.existsSync(destDir)) {
-                    fs.mkdirSync(destDir, { recursive: true });
+                if (!(await fsp.stat(destDir).catch(() => false))) {
+                    await fsp.mkdir(destDir, { recursive: true });
                 }
-                fs.renameSync(file.path, destPath);
+                await fsp.rename(file.path, destPath);
                 console.log('[DEBUG] Moved uploaded file to:', destPath);
             }
             directoryPath = tempDirPath;
@@ -305,6 +340,12 @@ router.post('/directory-pom', upload.any(), async (req, res) => {
         }
 
         console.log('[DEBUG] Starting POM import for:', directoryPath);
+        if (!validateImportPath(directoryPath)) {
+            return res.status(400).json({
+                success: false,
+                error: 'Directory path is outside allowed import bases',
+            });
+        }
         const result = importService.importDirectoryWithPOM(directoryPath);
 
         console.log('[DEBUG] Import directory with POM result:', {
@@ -317,7 +358,7 @@ router.post('/directory-pom', upload.any(), async (req, res) => {
         // Cleanup temporary directory if we created one
         if (tempDirCreated) {
             try {
-                fs.rmSync(tempDirPath, { recursive: true });
+                await fsp.rm(tempDirPath, { recursive: true });
                 console.log('[DEBUG] Cleaned up temporary POM directory:', tempDirPath);
             } catch (cleanupErr) {
                 console.warn(
@@ -330,15 +371,20 @@ router.post('/directory-pom', upload.any(), async (req, res) => {
 
         // Also clean any leftover uploaded files (should be none after rename)
         if (req.files) {
-            req.files.forEach((file) => {
+            for (const file of req.files) {
                 try {
-                    if (fs.existsSync(file.path)) {
-                        fs.unlinkSync(file.path);
+                    if (
+                        await fsp
+                            .stat(file.path)
+                            .then(() => true)
+                            .catch(() => false)
+                    ) {
+                        await fsp.unlink(file.path);
                     }
                 } catch (e) {
                     console.warn('[WARN] Could not delete leftover file:', file.path);
                 }
-            });
+            }
         }
 
         res.json({ ...result, success: true });
@@ -348,7 +394,7 @@ router.post('/directory-pom', upload.any(), async (req, res) => {
         // Cleanup any temporary directory on error
         if (tempDirCreated) {
             try {
-                fs.rmSync(tempDirPath, { recursive: true });
+                await fsp.rm(tempDirPath, { recursive: true });
                 console.log('[DEBUG] Cleaned up temporary POM directory after error:', tempDirPath);
             } catch (e) {
                 console.warn(
@@ -360,15 +406,20 @@ router.post('/directory-pom', upload.any(), async (req, res) => {
 
         // Cleanup uploaded files on error
         if (req.files) {
-            req.files.forEach((file) => {
+            for (const file of req.files) {
                 try {
-                    if (fs.existsSync(file.path)) {
-                        fs.unlinkSync(file.path);
+                    if (
+                        await fsp
+                            .stat(file.path)
+                            .then(() => true)
+                            .catch(() => false)
+                    ) {
+                        await fsp.unlink(file.path);
                     }
                 } catch (e) {
                     console.warn('[WARN] Could not delete file on error cleanup:', file.path);
                 }
-            });
+            }
         }
 
         res.status(500).json({

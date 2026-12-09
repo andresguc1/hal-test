@@ -43,6 +43,13 @@ class ExpressionEngine {
     evaluate(expression, resolver, context = {}, strict = false) {
         if (typeof expression !== 'string') return expression;
 
+        // Hard length cap to prevent DoS via excessively long expressions.
+        const MAX_EXPRESSION_LENGTH = 4000;
+        if (expression.length > MAX_EXPRESSION_LENGTH) {
+            if (strict) throw new Error('Expression too long');
+            return this._resolveTemplate(expression, resolver);
+        }
+
         // 1. Substitute variable placeholders with aliases
         let codeExpression = expression;
         const aliasMap = { ...context };

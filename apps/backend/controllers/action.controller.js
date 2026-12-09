@@ -155,9 +155,16 @@ export const securityHeaderAuditAction = async (req, res) => {
 
 import { executePlaywrightAction } from '../core/ActionExecutor.js';
 
+const MAX_EXECUTE_JS_LENGTH = 10000;
+
 export const executeJsAction = (req, res) =>
     executePlaywrightAction(req, res, 'execute_js', async (page, opts) => {
         const { script, args, returnValue, variableName } = opts;
+        if (typeof script !== 'string' || script.length > MAX_EXECUTE_JS_LENGTH) {
+            throw new Error(
+                `execute_js script exceeds maximum length of ${MAX_EXECUTE_JS_LENGTH} characters`,
+            );
+        }
         let parsedArgs = args;
         if (typeof args === 'string' && args.trim() !== '') {
             try {

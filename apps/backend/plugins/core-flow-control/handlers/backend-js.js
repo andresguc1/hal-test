@@ -1,5 +1,7 @@
 import { variableManager } from '../../../services/VariableManager.js';
 
+const MAX_BACKEND_JS_LENGTH = 10000;
+
 const backendJsAction = async (req, res) => {
     try {
         const { expression, script, code, outputVar = 'backendResult' } = req.body;
@@ -8,6 +10,12 @@ const backendJsAction = async (req, res) => {
             return res.status(400).json({
                 success: false,
                 message: 'Expression/Script is required',
+            });
+        }
+        if (typeof activeScript !== 'string' || activeScript.length > MAX_BACKEND_JS_LENGTH) {
+            return res.status(400).json({
+                success: false,
+                message: `Script exceeds maximum length of ${MAX_BACKEND_JS_LENGTH} characters`,
             });
         }
 

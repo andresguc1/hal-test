@@ -1,17 +1,52 @@
-node_modules
-dist
-.git
-.vscode
+# Dependencies
+node_modules/
+
+# VCS
+.git/
+
+# Build outputs (regenerados dentro de la imagen con build:monolith)
+dist/
+build/
+.turbo/
+out/
+apps/backend/public/app/
+apps/backend/public/web/
+
+# Environment variables and secrets (never in image)
+# Ojo: pnpm-lock.yaml NO va acá — el Dockerfile lo copia y corre
+# `pnpm install --frozen-lockfile`. Tampoco se excluye apps/frontend/.env:
+# el build del frontend en Docker consume las VITE_* públicas desde ahí.
 .env
+apps/backend/.env
 .env.local
-.env.*.local
-apps/backend/storage/*
-!apps/backend/storage/.gitkeep
-apps/backend/public/app/*
-apps/backend/public/web/*
-.turbo
+.env.development.local
+.env.test.local
+.env.production.local
+*.key
+*.master.key
+secure_keys.json
+
+# Local database and storages
+apps/backend/**/*.sqlite
+apps/backend/storage/
+apps/backend/storages/
+apps/backend/server.log
+
+# Logs
 *.log
 npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.pnpm-debug.log*
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+
+# Testing / coverage
+coverage/
+.nyc_output/
+test-results/
+playwright-report/
+
+# OS
+.DS_Store
+Thumbs.db

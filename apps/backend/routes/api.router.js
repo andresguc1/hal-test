@@ -8,6 +8,7 @@ import validate from '../middlewares/validator.js';
 import * as path from 'path';
 import * as fsp from 'fs/promises';
 import { STORAGE_DIR, STORAGE_RUNS_DIR } from '../config/paths.js';
+import { isGuestAllowed } from '../config/env.js';
 
 // Unified schema import
 import * as schemas from '../schemas/index.js';
@@ -432,9 +433,22 @@ import selectorPreValidator from '../services/SelectorPreValidator.js';
 import flowMetricsDashboardService from '../services/FlowMetricsDashboardService.js';
 import accessibilityTreePlanner from '../services/agents/AccessibilityTreePlanner.js';
 
-router.get('/audit/logs', getAuditLogs);
-router.delete('/audit/logs', clearAuditLogs);
-router.post('/audit/train', startFineTuning);
+// Admin-only en cloud estricto; en local/dev el invitado puede usarlas
+// (mismo criterio que el resto de la API). Ver config/env.js.
+const requireAdminOrGuest = (req, res, next) => {
+    if (!isGuestAllowed() && req.user?.role !== 'admin') {
+        return res.status(403).json({ success: false, error: 'Admin role required' });
+    }
+    return next();
+};
+
+router.get('/audit/logs', requireAdminOrGuest, (req, res, next) => getAuditLogs(req, res, next));
+router.delete('/audit/logs', requireAdminOrGuest, (req, res, next) =>
+    clearAuditLogs(req, res, next),
+);
+router.post('/audit/train', requireAdminOrGuest, (req, res, next) =>
+    startFineTuning(req, res, next),
+);
 
 // Real-time pre-execution selector validation
 router.post('/selectors/validate', async (req, res) => {

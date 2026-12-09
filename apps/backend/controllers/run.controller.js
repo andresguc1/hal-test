@@ -4,6 +4,7 @@ import { buildMappingFromSnapshot } from '../services/exporter/buildMappingFromS
 import path from 'path';
 import fs from 'fs';
 import { STORAGE_RUNS_DIR } from '../config/paths.js';
+import { isGuestAllowed } from '../config/env.js';
 import {
     Run,
     StepResult,
@@ -23,6 +24,8 @@ import { ThrottlePolicy } from '../services/ThrottlePolicy.js';
 import { executionLock } from '../services/collaboration/ExecutionLock.js';
 import { emitFlowFinished } from '../socket.js';
 
+const MAX_BATCH_CONCURRENCY = 10;
+
 export const startBatchRunAction = async (req, res) => {
     try {
         const { flowIds, projectId, concurrency, overrides } = req.body;
@@ -33,14 +36,15 @@ export const startBatchRunAction = async (req, res) => {
                 .json({ success: false, message: 'Valid flowIds array is required.' });
         }
 
-        const batchId = await testRunnerService.runBatch(flowIds, projectId, concurrency || 2, {
+        const safeConcurrency = Math.min(Math.max(concurrency || 2, 1), MAX_BATCH_CONCURRENCY);
+        const batchId = await testRunnerService.runBatch(flowIds, projectId, safeConcurrency, {
             overrides,
         });
 
         return res.status(200).json({
             success: true,
             batchId,
-            message: `Batch execution initiated with ${flowIds.length} flows and concurrency ${concurrency || 2}`,
+            message: `Batch execution initiated with ${flowIds.length} flows and concurrency ${safeConcurrency}`,
         });
     } catch (error) {
         console.error('[RunController] startBatchRunAction Error:', error);
@@ -55,8 +59,7 @@ export const startRunAction = async (req, res) => {
         const userName = req.user?.email || req.user?.name || 'Anonymous';
 
         const isDev = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test';
-        const isAuthDisabled =
-            process.env.AUTH_ENABLED === 'false' || process.env.VITE_AUTH_ENABLED === 'false';
+        const isAuthDisabled = process.env.AUTH_ENABLED === 'false';
         const isLocalMode =
             process.env.HALTEST_MODE === 'local' || process.env.HAL_CLI_MODE === 'true';
 
@@ -166,11 +169,26 @@ export const startRunAction = async (req, res) => {
             executionService
                 .executeFlow(flowId, projectId, { overrides, runId, headers: aiHeaders })
                 .then(() => console.log(`[RemoteRun] Execution completed for runId: ${runId}`))
-                .catch((err) =>
-                    console.error(`[RemoteExecution] Background task failed: ${err.message}`, err),
-                )
+                .catch(async (err) => {
+                    console.error(`[RemoteExecution] Background task failed: ${err.message}`, err);
+                    try {
+                        await executionLogger.endRun(runId, 'failed');
+                    } catch (e) {
+                        console.error(
+                            `[RemoteExecution] Failed to mark run ${runId} as failed:`,
+                            e.message,
+                        );
+                    }
+                })
                 .finally(async () => {
-                    await executionLock.release(flowId);
+                    try {
+                        await executionLock.release(flowId);
+                    } catch (e) {
+                        console.error(
+                            `[RemoteExecution] Failed to release lock for flow ${flowId}:`,
+                            e.message,
+                        );
+                    }
                 });
 
             return res.status(200).json({
@@ -452,6 +470,16 @@ export const deleteRunAction = async (req, res) => {
 
 export const clearHistoryAction = async (req, res) => {
     try {
+        // Admin-only en cloud estricto; en local/dev el invitado puede usarla.
+        if (!isGuestAllowed() && req.user?.role !== 'admin') {
+            return res.status(403).json({ success: false, error: 'Admin role required' });
+        }
+        if (req.body.confirm !== true) {
+            return res.status(400).json({
+                success: false,
+                error: 'Confirmation required. Send { confirm: true } to clear all history.',
+            });
+        }
         await executionLogger.clearHistory();
         return res.status(200).json({ success: true, message: 'History cleared successfully' });
     } catch (error) {
@@ -684,19 +712,20 @@ export const startDatasetBatchRunAction = async (req, res) => {
                 .json({ success: false, message: 'A non-empty dataset array is required.' });
         }
 
+        const safeConcurrency = Math.min(Math.max(concurrency || 2, 1), MAX_BATCH_CONCURRENCY);
         const batchId = await testRunnerService.runDatasetBatch(
             flowId,
             projectId,
             dataset,
             variablesMapping,
-            concurrency || 2,
+            safeConcurrency,
             { overrides },
         );
 
         return res.status(200).json({
             success: true,
             batchId,
-            message: `Dataset batch execution initiated with ${dataset.length} iterations and concurrency ${concurrency || 2}`,
+            message: `Dataset batch execution initiated with ${dataset.length} iterations and concurrency ${safeConcurrency}`,
         });
     } catch (error) {
         console.error('[RunController] startDatasetBatchRunAction Error:', error);
@@ -847,7 +876,14 @@ export const startPerformanceRunAction = async (req, res) => {
                 console.error(`[RunController] Performance run failed: ${err.message}`);
                 await executionLogger.endRun(runId, 'failed');
             } finally {
-                await executionLock.release(flowId);
+                try {
+                    await executionLock.release(flowId);
+                } catch (e) {
+                    console.error(
+                        `[PerformanceRun] Failed to release lock for flow ${flowId}:`,
+                        e.message,
+                    );
+                }
             }
         });
 
@@ -971,7 +1007,14 @@ export const startSecurityRunAction = async (req, res) => {
                 await executionLogger.endRun(runId, 'failed');
                 emitFlowFinished({ runId, status: 'failed', flowId, error: err.message });
             } finally {
-                await executionLock.release(flowId);
+                try {
+                    await executionLock.release(flowId);
+                } catch (e) {
+                    console.error(
+                        `[SecurityRun] Failed to release lock for flow ${flowId}:`,
+                        e.message,
+                    );
+                }
             }
         });
 

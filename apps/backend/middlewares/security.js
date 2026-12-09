@@ -20,7 +20,12 @@ export const helmetMiddleware = helmet({
     contentSecurityPolicy: {
         directives: {
             defaultSrc: ["'self'"],
-            scriptSrc: ["'self'", "'unsafe-inline'"], // Allowed unsafe-inline for Vite build loading
+            // Sin 'unsafe-inline': el único script inline permitido es el de
+            // inicialización de tema de apps/frontend/index.html, por hash.
+            // Si ese script cambia, hay que recalcular el hash (sha256 del
+            // contenido exacto entre <script> y </script>) o el navegador lo
+            // bloqueará en producción.
+            scriptSrc: ["'self'", "'sha256-STwv9e9FGFUmc8IIS/itydxBgGZtekm1Ke4FtDXeRvI='"],
             styleSrc: [
                 "'self'",
                 "'unsafe-inline'",
@@ -29,8 +34,8 @@ export const helmetMiddleware = helmet({
             ],
             fontSrc: ["'self'", 'https://rsms.me', 'https://fonts.gstatic.com'],
             imgSrc: ["'self'", 'data:', 'https:', 'blob:'],
-            // Conectar a Playwright o a otros servicios
-            connectSrc: ["'self'", 'ws:', 'wss:', 'http:', 'https:', 'blob:'],
+            // Conectar a Playwright o a otros servicios. Sin comodines http://https:// abiertos.
+            connectSrc: ["'self'", 'ws:', 'wss:', 'blob:'],
             mediaSrc: ["'self'", 'blob:', 'http:', 'https:'],
         },
     },

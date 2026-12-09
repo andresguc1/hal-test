@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import path from 'path';
+import os from 'os';
 import { DEVICE_PRESETS } from '../utils/constants.js';
 import { STORAGE_DIR, STORAGE_RUNS_DIR } from '../config/paths.js';
 import { canRunHeaded } from '../core/display-utils.js';
@@ -342,6 +343,28 @@ class BrowserManager {
             if (!isNaN(parsed)) timeout = parsed;
         }
 
+        // --- executablePath validation ---
+        // Only allow Playwright-managed binaries (PLAYWRIGHT_BROWSERS_PATH or
+        // ~/.cache/ms-playwright — same bases DoctorService checks) or system
+        // Chromium under /usr/bin. Prevents arbitrary binary execution without
+        // rejecting every legitimate custom executablePath.
+        if (executablePath) {
+            const resolvedExec = path.resolve(executablePath);
+            const playwrightBrowsersPath = path.resolve(
+                process.env.PLAYWRIGHT_BROWSERS_PATH ||
+                    path.join(os.homedir(), '.cache', 'ms-playwright'),
+            );
+            const allowedExecBases = [playwrightBrowsersPath, '/usr/bin', '/usr/local/bin'];
+            const isAllowedExec = allowedExecBases.some(
+                (base) => resolvedExec === base || resolvedExec.startsWith(base + path.sep),
+            );
+            if (!isAllowedExec) {
+                throw new Error(
+                    `Executable path not allowed: ${executablePath}. Use a Playwright-managed browser binary.`,
+                );
+            }
+        }
+
         // --- HEADLESS LOGIC ---
         // Single decision point: respects the explicit option, falls back to
         // debug/production defaults, and downgrades to headless when the host
@@ -370,21 +393,39 @@ class BrowserManager {
         }
 
         // 2. Process arguments (args comes as a string from the frontend)
+        // Only a strict allowlist of safe, user-facing flags is accepted.
+        // Anything else (sandbox escapes, security disablers, arbitrary features)
+        // is silently dropped to prevent browser sandbox escape / RCE.
+        const ALLOWED_USER_ARGS = new Set([
+            '--start-maximized',
+            '--disable-gpu',
+            '--disable-dev-shm-usage',
+            '--disable-extensions',
+            '--headless=new',
+            '--headless=old',
+        ]);
+
+        const ALLOWED_ARG_PREFIXES = [
+            '--window-size=',
+            '--user-agent=',
+            '--proxy-server=',
+            '--lang=',
+        ];
+
+        const isAllowedUserArg = (arg) => {
+            if (ALLOWED_USER_ARGS.has(arg)) return true;
+            return ALLOWED_ARG_PREFIXES.some((prefix) => arg.startsWith(prefix));
+        };
+
         let launchArgs = [];
         if (typeof args === 'string' && args.trim().length > 0) {
-            launchArgs = args.split(' ').filter((arg) => arg.length > 0);
+            launchArgs = args
+                .split(' ')
+                .filter((arg) => arg.length > 0)
+                .filter(isAllowedUserArg);
         } else if (Array.isArray(args)) {
-            launchArgs = [...args];
+            launchArgs = [...args].filter(isAllowedUserArg);
         }
-
-        // --- SANITIZATION & DEDUPLICATION ---
-        // Explicitly remove flags known to cause crashes or conflicts
-        const forbiddenFlags = [
-            '--no-zygote',
-            '--disable-features=CDPScreenshotNewSurface',
-            '--enable-features=CDPScreenshotNewSurface',
-        ];
-        launchArgs = launchArgs.filter((arg) => !forbiddenFlags.includes(arg));
 
         // Deduplicate
         launchArgs = [...new Set(launchArgs)];

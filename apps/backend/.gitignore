@@ -33,6 +33,11 @@ jest-results.json
 .env.development.local
 .env.production.local
 
+# Encryption keys and key vault (never versioned)
+*.key
+.master.key
+secure_keys.json
+
 # Optional npm / yarn caches
 .npm
 .yarn/cache

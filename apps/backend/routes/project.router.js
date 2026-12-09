@@ -18,7 +18,9 @@ import { projectImportService } from '../services/ProjectImportService.js';
 import { ensureUniqueFlow } from '../services/FlowDeduplicator.js';
 import multer from 'multer';
 import fs from 'fs';
+import * as fsp from 'fs/promises';
 import path from 'path';
+import { isGuestAllowed } from '../config/env.js';
 
 const router = Router();
 
@@ -71,6 +73,66 @@ const detachFlowReferences = async (flowIds, transaction) => {
         replacements,
         transaction,
     });
+};
+
+/**
+ * Verifica que el usuario autenticado tenga acceso al proyecto.
+ * Acceso permitido si: es el owner (project.userId === userId)
+ * o es colaborador (CollaboratorRole existe para ese projectId + userId).
+ * Devuelve { allowed, project, statusCode, error }.
+ */
+const assertProjectAccess = async (projectId, userId) => {
+    const project = await Project.findByPk(projectId);
+    if (!project) {
+        return { allowed: false, project: null, statusCode: 404, error: 'Project not found' };
+    }
+    // Modo local/dev/invitado: sin ownership que hacer cumplir (mismo
+    // criterio que auth.middleware). En cloud estricto sí se exige.
+    // Proyectos legacy sin userId (creados antes de ownership) quedan
+    // accesibles a cualquier usuario autenticado para no brickear datos.
+    if (isGuestAllowed() || project.userId === null || project.userId === undefined) {
+        return { allowed: true, project };
+    }
+    if (project.userId === userId) {
+        return { allowed: true, project };
+    }
+    const collab = await CollaboratorRole.findOne({
+        where: { projectId, userId },
+    });
+    if (collab) {
+        return { allowed: true, project };
+    }
+    return {
+        allowed: false,
+        project,
+        statusCode: 403,
+        error: 'Forbidden: access to this project is denied',
+    };
+};
+
+/**
+ * Como assertProjectAccess pero solo el owner (o el bypass local/invitado,
+ * o proyectos legacy sin userId). Para gestionar collaborators: un
+ * colaborador viewer/editor no debe poder invitarse a sí mismo ni
+ * expulsar a otros en cloud estricto.
+ */
+const assertProjectOwner = async (projectId, userId) => {
+    const access = await assertProjectAccess(projectId, userId);
+    if (!access.allowed) return access;
+    if (
+        !isGuestAllowed() &&
+        access.project.userId !== null &&
+        access.project.userId !== undefined &&
+        access.project.userId !== userId
+    ) {
+        return {
+            allowed: false,
+            project: access.project,
+            statusCode: 403,
+            error: 'Forbidden: only the project owner can manage collaborators',
+        };
+    }
+    return access;
 };
 
 // Helper to get Project with full flow stats (nodeCount)
@@ -188,6 +250,9 @@ const syncActiveFlowToDisk = async (nodes, edges, projectId) => {
 
         const sortedNodes = sortNodesTopologically(activeNodes, activeEdges);
         let flattenedNodes = [];
+        const visitedFlowIds = new Set();
+        let visitedNodeCount = 0;
+        const MAX_TOTAL_NODES = 5000;
 
         const flatten = async (currentNodes, executionStack = [], depth = 0) => {
             const IGNORED_TYPES = ['input', 'output', 'annotation', 'note'];
@@ -205,6 +270,14 @@ const syncActiveFlowToDisk = async (nodes, edges, projectId) => {
                 if (n.type === 'component' || n.data?.type === 'component') {
                     const flowId = n.data?.configuration?.flowId || n.data?.flowId;
                     if (flowId && projectId) {
+                        if (visitedFlowIds.has(flowId)) {
+                            console.warn(
+                                `[ProjectRouter] Flow ${flowId} already visited globally, skipping to prevent cycles`,
+                            );
+                            continue;
+                        }
+                        visitedFlowIds.add(flowId);
+
                         // 🚀 INTELLIGENT CIRCULAR CHECK:
                         // Only fail if the flow is ALREADY in the current branch's stack (Infinite Recursion)
                         if (executionStack.includes(flowId)) {
@@ -236,6 +309,13 @@ const syncActiveFlowToDisk = async (nodes, edges, projectId) => {
                         }
                     }
                 } else if (!IGNORED_TYPES.includes(n.type)) {
+                    visitedNodeCount++;
+                    if (visitedNodeCount > MAX_TOTAL_NODES) {
+                        console.warn(
+                            `[ProjectRouter] Max total nodes (${MAX_TOTAL_NODES}) reached, stopping flatten`,
+                        );
+                        return;
+                    }
                     flattenedNodes.push(n);
                 }
             }
@@ -266,11 +346,11 @@ const syncActiveFlowToDisk = async (nodes, edges, projectId) => {
         const result = exportService.generateCode(flattenedNodes, 'playwright');
         if (result.success) {
             const generatedDir = path.join(process.cwd(), 'tests', 'generated');
-            if (!fs.existsSync(generatedDir)) {
-                fs.mkdirSync(generatedDir, { recursive: true });
+            if (!(await fsp.stat(generatedDir).catch(() => false))) {
+                await fsp.mkdir(generatedDir, { recursive: true });
             }
             const filePath = path.join(generatedDir, 'active_flow.spec.js');
-            fs.writeFileSync(filePath, result.code, 'utf-8');
+            await fsp.writeFile(filePath, result.code, 'utf-8');
             console.log(`[ProjectRouter] Auto-exported active_flow.spec.js`);
         }
     } catch (exportErr) {
@@ -487,6 +567,14 @@ router.delete('/projects/bulk', async (req, res) => {
             return res.status(404).json({ error: 'No projects found with the provided IDs' });
         }
 
+        for (const project of projects) {
+            const access = await assertProjectAccess(project.id, req.user?.id);
+            if (!access.allowed) {
+                await transaction.rollback();
+                return res.status(access.statusCode).json({ error: access.error });
+            }
+        }
+
         // Count total flows, canvas, nodes, edges that will be affected
         const totalFlows = projects.reduce((sum, p) => sum + (p.flows?.length || 0), 0);
 
@@ -562,6 +650,14 @@ const handleBulkDelete = async (req, res) => {
             transaction,
         });
 
+        for (const project of projects) {
+            const access = await assertProjectAccess(project.id, req.user?.id);
+            if (!access.allowed) {
+                await transaction.rollback();
+                return res.status(access.statusCode).json({ error: access.error });
+            }
+        }
+
         const totalFlows = projects.reduce((sum, p) => sum + (p.flows?.length || 0), 0);
         const deletedIds = projects.map((p) => p.id);
         const notFoundIds = uniqueIds.filter((id) => !deletedIds.includes(id));
@@ -600,6 +696,10 @@ const handleBulkDelete = async (req, res) => {
 router.get('/projects/:id/export', async (req, res) => {
     try {
         const { id } = req.params;
+        const access = await assertProjectAccess(id, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
         const sanitize = req.query.sanitize !== 'false';
 
         const result = await projectExportService.exportProject(id, { sanitize });
@@ -620,6 +720,10 @@ router.get('/projects/:id/export', async (req, res) => {
 router.get('/projects/:id/export/json', async (req, res) => {
     try {
         const { id } = req.params;
+        const access = await assertProjectAccess(id, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
         const sanitize = req.query.sanitize !== 'false';
 
         const { zip } = await projectExportService.exportProject(id, { sanitize });
@@ -679,7 +783,7 @@ router.post('/projects/import', upload.single('file'), async (req, res) => {
             return res.status(400).json({ error: 'File is required (field name: file)' });
         }
 
-        const buffer = fs.readFileSync(uploadedFile.path);
+        const buffer = await fsp.readFile(uploadedFile.path);
 
         const userId = req.user?.id || null;
         const targetProjectId = req.body?.targetProjectId || null;
@@ -839,8 +943,12 @@ const handleProjectSearch = async (req, res) => {
 router.post('/projects/:projectId/flows/import-subflow', async (req, res) => {
     let transaction;
     try {
-        transaction = await sequelize.transaction();
         const { projectId } = req.params;
+        const access = await assertProjectAccess(projectId, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
+        transaction = await sequelize.transaction();
         const { sourceFlowId, customName, flowJson } = req.body || {};
 
         let sourceNodes = [];
@@ -977,11 +1085,11 @@ router.post('/projects/:projectId/flows/import-subflow', async (req, res) => {
 // Get project with flows
 router.get('/projects/:id', async (req, res) => {
     try {
-        const project = await getProjectWithFlowStats(req.params.id);
-        if (!project) {
-            console.warn(`[ProjectRouter] Project NOT FOUND: ID=${req.params.id}`);
-            return res.status(404).json({ error: 'Project not found' });
+        const access = await assertProjectAccess(req.params.id, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
         }
+        const project = await getProjectWithFlowStats(req.params.id);
         res.json(project);
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -991,6 +1099,10 @@ router.get('/projects/:id', async (req, res) => {
 // Get project tree structure with last run status per flow
 router.get('/projects/:id/tree', async (req, res) => {
     try {
+        const access = await assertProjectAccess(req.params.id, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
         const project = await Project.findByPk(req.params.id, {
             include: [
                 {
@@ -1086,6 +1198,10 @@ router.get('/projects/:id/tree', async (req, res) => {
 // Get disk tree structure for a project
 router.get('/projects/:id/disk-tree', async (req, res) => {
     try {
+        const access = await assertProjectAccess(req.params.id, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
         const project = await Project.findByPk(req.params.id);
         if (!project) {
             return res.status(404).json({ error: 'Project not found' });
@@ -1102,6 +1218,10 @@ router.get('/projects/:id/disk-tree', async (req, res) => {
 // Create a folder within project
 router.post('/projects/:id/folders', async (req, res) => {
     try {
+        const access = await assertProjectAccess(req.params.id, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
         const { path: folderPath, category = 'flows' } = req.body;
         if (!folderPath) {
             return res.status(400).json({ error: 'Path is required' });
@@ -1125,6 +1245,10 @@ router.post('/projects/:id/folders', async (req, res) => {
 // Delete a folder within project
 router.delete('/projects/:id/folders', async (req, res) => {
     try {
+        const access = await assertProjectAccess(req.params.id, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
         const { path: folderPath, category = 'flows' } = req.body;
         if (!folderPath) {
             return res.status(400).json({ error: 'Path is required' });
@@ -1150,6 +1274,10 @@ router.put('/projects/:id', async (req, res) => {
     try {
         const { name, description, activeFlowId, collaborationEnabled, defaultActionTimeoutMs } =
             req.body;
+        const access = await assertProjectAccess(req.params.id, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
         const project = await Project.findByPk(req.params.id);
         if (!project) {
             console.warn(`[ProjectRouter] Project NOT FOUND for update: ID=${req.params.id}`);
@@ -1178,6 +1306,10 @@ router.put('/projects/:id', async (req, res) => {
 // Delete project
 router.delete('/projects/:id', async (req, res) => {
     try {
+        const access = await assertProjectAccess(req.params.id, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
         const project = await Project.findByPk(req.params.id);
         if (!project) {
             console.warn(`[ProjectRouter] Project NOT FOUND for deletion: ID=${req.params.id}`);
@@ -1208,6 +1340,10 @@ router.delete('/projects/:id', async (req, res) => {
 router.get('/projects/:projectId/collaborators', async (req, res) => {
     try {
         const { projectId } = req.params;
+        const access = await assertProjectAccess(projectId, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
         const project = await Project.findByPk(projectId);
         if (!project) return res.status(404).json({ error: 'Project not found' });
 
@@ -1226,6 +1362,10 @@ router.get('/projects/:projectId/collaborators', async (req, res) => {
 router.post('/projects/:projectId/collaborators', async (req, res) => {
     try {
         const { projectId } = req.params;
+        const access = await assertProjectOwner(projectId, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
         const { email, role } = req.body;
 
         if (!email || !role) {
@@ -1269,6 +1409,10 @@ router.post('/projects/:projectId/collaborators', async (req, res) => {
 router.delete('/projects/:projectId/collaborators/:userId', async (req, res) => {
     try {
         const { projectId, userId } = req.params;
+        const access = await assertProjectOwner(projectId, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
 
         const deleted = await CollaboratorRole.destroy({
             where: { projectId, userId },
@@ -1293,15 +1437,20 @@ router.post('/projects/:projectId/flows', async (req, res) => {
     let transaction;
     let transactionCommitted = false;
     try {
-        transaction = await sequelize.transaction();
         const { projectId } = req.params;
+        const access = await assertProjectAccess(projectId, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
+        transaction = await sequelize.transaction();
         const { name, type, parentId, nodes, edges } = req.body;
 
         // Check for duplicate flow name (same project + type) and auto-suffix if needed
         const flowType = type || 'main';
         let finalName = name;
         let counter = 1;
-        while (true) {
+        const MAX_NAME_RETRIES = 1000;
+        while (counter <= MAX_NAME_RETRIES) {
             const existingFlow = await Flow.findOne({
                 where: {
                     projectId,
@@ -1313,6 +1462,13 @@ router.post('/projects/:projectId/flows', async (req, res) => {
 
             if (!existingFlow) break;
             finalName = `${name} (${counter++})`;
+        }
+        if (counter > MAX_NAME_RETRIES) {
+            await transaction.rollback();
+            transactionCommitted = false;
+            return res.status(409).json({
+                error: `Unable to generate a unique flow name for "${name}" after ${MAX_NAME_RETRIES} attempts.`,
+            });
         }
 
         const flow = await Flow.create(
@@ -1389,6 +1545,11 @@ router.get('/projects/:projectId/flows/:flowId', async (req, res) => {
         const { projectId, flowId } = req.params;
         console.log(`[ProjectRouter] GET Flow: ID=${flowId}, ProjectID=${projectId}`);
 
+        const access = await assertProjectAccess(projectId, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
+
         const flow = await Flow.findOne({
             where: { id: flowId, projectId: projectId },
             include: [
@@ -1418,6 +1579,10 @@ router.get('/projects/:projectId/flows/:flowId', async (req, res) => {
 router.get('/projects/:projectId/flows/:flowId/export', async (req, res) => {
     try {
         const { projectId, flowId } = req.params;
+        const access = await assertProjectAccess(projectId, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
         const { sanitize } = req.query; // ?sanitize=true
         const { dependencyService } = await import('../services/DependencyService.js');
 
@@ -1498,8 +1663,14 @@ router.put('/projects/:projectId/flows/:flowId', async (req, res) => {
     let transaction;
     let transactionCommitted = false;
     try {
-        transaction = await sequelize.transaction();
         const { projectId, flowId } = req.params;
+
+        const access = await assertProjectAccess(projectId, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
+
+        transaction = await sequelize.transaction();
 
         // Deep clone payload to sanitize input and prevent in-memory reference sharing across models
         const sanitizedBody = deepClonePayload(req.body);
@@ -1635,8 +1806,12 @@ router.put('/projects/:projectId/flows/:flowId', async (req, res) => {
 router.put('/projects/:projectId/flows/reorder', async (req, res) => {
     let transaction;
     try {
-        transaction = await sequelize.transaction();
         const { projectId } = req.params;
+        const access = await assertProjectAccess(projectId, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
+        transaction = await sequelize.transaction();
         const { orders } = req.body; // Array of { id: string, order: number }
 
         if (!Array.isArray(orders)) {
@@ -1667,6 +1842,11 @@ router.put('/projects/:projectId/flows/reorder', async (req, res) => {
 router.delete('/projects/:projectId/flows/:flowId', async (req, res) => {
     try {
         const { projectId, flowId } = req.params;
+
+        const access = await assertProjectAccess(projectId, req.user?.id);
+        if (!access.allowed) {
+            return res.status(access.statusCode).json({ error: access.error });
+        }
 
         const flow = await Flow.findOne({
             where: { id: flowId, projectId: projectId },

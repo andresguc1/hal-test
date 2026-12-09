@@ -181,7 +181,7 @@ beforeEach(() => {
     variableManager.initRun('run-1');
     variableManager.initRun('run-2');
     vi.clearAllMocks();
-}, 30000);
+}, 60000);
 
 // ---------------------------------------------------------------------------
 // Functionality

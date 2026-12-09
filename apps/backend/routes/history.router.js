@@ -53,7 +53,12 @@ router.get('/evidence/:runId/:nodeId', async (req, res) => {
     if (!runDir.startsWith(path.resolve(STORAGE_RUNS_DIR))) {
         return res.status(400).json({ success: false, error: 'Invalid parameters' });
     }
-    if (!fs.existsSync(runDir)) {
+    if (
+        !(await fs.promises
+            .access(runDir)
+            .then(() => true)
+            .catch(() => false))
+    ) {
         return res.status(404).json({ error: 'Run directory not found' });
     }
 
@@ -64,7 +69,12 @@ router.get('/evidence/:runId/:nodeId', async (req, res) => {
         return res.status(400).json({ success: false, error: 'Invalid parameters' });
     }
 
-    if (!fs.existsSync(filePath)) {
+    if (
+        !(await fs.promises
+            .access(filePath)
+            .then(() => true)
+            .catch(() => false))
+    ) {
         // Strategy 2: Legacy/Fuzzy match (step_{timestamp}_{nodeId}.png)
         // search for any file ending in `_${nodeId}.png` or just containing nodeId
         try {

@@ -23,6 +23,7 @@ import { fileURLToPath } from 'url';
 import { supabase } from '../supabaseClient.js';
 import { User, Project, Flow, CollaboratorRole } from '../../database/init.js';
 import { STORAGE_DIR } from '../../config/paths.js';
+import { isGuestAllowed } from '../../config/env.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -150,28 +151,25 @@ class YjsCollaborationServer {
             return { success: false, message: 'Collaboration server is disabled' };
         }
 
-        const isAuthDisabled =
-            process.env.AUTH_ENABLED === 'false' || process.env.VITE_AUTH_ENABLED === 'false';
-        const isLocalMode =
-            process.env.HALTEST_MODE === 'local' || process.env.HAL_CLI_MODE === 'true';
-        const isSupabaseMissing =
-            !process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY;
+        // Mismo criterio que el resto de la API (config/env.js): invitado en
+        // local/dev/CLI o con AUTH_ENABLED=false; Supabase obligatorio solo
+        // en cloud/producción estricto.
+        const guestAllowed = isGuestAllowed();
 
         let resolvedUser = null;
 
-        if (
-            isAuthDisabled ||
-            isLocalMode ||
-            isSupabaseMissing ||
-            token === 'local-dev-token' ||
-            token === 'local-guest-token'
-        ) {
+        if (guestAllowed) {
             resolvedUser = {
                 id: userId || 'guest-user',
                 email: 'guest@haltest.dev',
                 role: 'guest',
             };
         } else {
+            // Cloud / production mode: Supabase credentials are mandatory.
+            if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+                return { success: false, message: 'Authentication service not configured' };
+            }
+
             if (!token) {
                 return { success: false, message: 'Missing token' };
             }
@@ -216,8 +214,8 @@ class YjsCollaborationServer {
                 return { success: false, message: 'Project not found' };
             }
 
-            // If local bypass or if the user is project owner, they are 'owner'
-            if (isAuthDisabled || isLocalMode || project.userId === resolvedUser.id) {
+            // If guest/local bypass or if the user is project owner, they are 'owner'
+            if (guestAllowed || project.userId === resolvedUser.id) {
                 return { success: true, role: 'owner', userId: resolvedUser.id };
             }
 

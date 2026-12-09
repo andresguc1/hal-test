@@ -28,15 +28,23 @@ const waitConditional = async (req, res) => {
             }
         };
 
-        while (true) {
+        // Evaluate at least once before checking the deadline: timeout=0
+        // (normalizeTimeout for "unset") means a one-shot check, not
+        // "never check and always time out".
+        if (checkCondition()) {
+            return res.status(200).json({
+                success: true,
+                message: 'Variable condition met',
+            });
+        }
+        while (Date.now() - startTime < timeout) {
+            await new Promise((resolve) => setTimeout(resolve, polling));
             if (checkCondition()) {
                 return res.status(200).json({
                     success: true,
                     message: 'Variable condition met',
                 });
             }
-            if (Date.now() - startTime >= timeout) break;
-            await new Promise((resolve) => setTimeout(resolve, polling));
         }
 
         return res.status(408).json({

@@ -14,7 +14,7 @@ export const supabase =
 
 // Only signal missing Supabase credentials when the app is expected to authenticate (cloud mode).
 const authRequired =
-    !(process.env.AUTH_ENABLED === 'false' || process.env.VITE_AUTH_ENABLED === 'false') &&
+    process.env.AUTH_ENABLED !== 'false' &&
     process.env.HALTEST_MODE !== 'local' &&
     process.env.HAL_CLI_MODE !== 'true';
 

@@ -23,6 +23,8 @@
         "db:backup": "node ../../scripts/db-backup.js create",
         "db:backup:list": "node ../../scripts/db-backup.js list",
         "db:backup:restore": "node ../../scripts/db-backup.js restore",
+        "security:static": "node ../../scripts/static-security-check.js",
+        "test:security": "vitest run __tests__/security-regression.test.js",
         "postinstall": "playwright install chromium firefox webkit"
     },
     "keywords": [],

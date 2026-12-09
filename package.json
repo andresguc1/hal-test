@@ -35,7 +35,9 @@
     "sbom:all": "node scripts/generate-sbom.js all",
     "sbom:single": "node scripts/generate-sbom.js single",
     "verify:signatures": "node scripts/verify-signatures.js",
-    "audit:security": "node scripts/security-audit.js"
+    "audit:security": "node scripts/security-audit.js",
+    "security:static": "pnpm --filter @halt-test/backend security:static",
+    "test:security": "pnpm --filter @halt-test/backend test:security"
   },
   "devDependencies": {
     "@playwright-labs/fixture-abort": "^1.0.3",

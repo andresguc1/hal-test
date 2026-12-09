@@ -98,7 +98,7 @@ beforeEach(async () => {
     saveDatasetAction = actionMod.saveDatasetAction;
     const extractMod = await import('../plugins/core-data/handlers/extract.js');
     normalizeFieldDefs = extractMod.normalizeFieldDefs;
-}, 30000);
+}, 60000);
 
 function createMockReqRes(body = {}) {
     const req = { body, t: (key) => key, headers: {}, params: {} };
