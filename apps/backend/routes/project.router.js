@@ -21,6 +21,7 @@ import fs from 'fs';
 import * as fsp from 'fs/promises';
 import path from 'path';
 import { assertProjectAccess, assertProjectOwner } from '../middlewares/projectAccess.js';
+import { isGuestAllowed } from '../config/env.js';
 
 const router = Router();
 
@@ -86,6 +87,55 @@ const detachFlowReferences = async (flowIds, transaction, projectId = null) => {
 };
 
 // assertProjectAccess / assertProjectOwner live in middlewares/projectAccess.js
+
+/**
+ * Ownership fragment for project listings: own projects plus projects
+ * where the user is a collaborator. Guest/local mode lists everything
+ * (single-tenant dev; also surfaces legacy null-owner projects).
+ */
+const ownedOrCollaboratedWhere = async (userId) => {
+    if (!userId || isGuestAllowed()) return {};
+    const collabRows = await CollaboratorRole.findAll({
+        where: { userId },
+        attributes: ['projectId'],
+    });
+    const collabIds = collabRows.map((r) => r.projectId);
+    return { [Op.or]: [{ userId }, { id: { [Op.in]: collabIds } }] };
+};
+
+/** Escape LIKE/ILIKE wildcards in user search text. */
+const escapeLikePattern = (value) => String(value).replace(/[\\%_]/g, '\\$&');
+
+/**
+ * Payload validation for project creation/update. Returns an error
+ * message or null. Bounds are explicit so oversized payloads fail with
+ * a clear 400 instead of a generic Sequelize error (the global 5MB body
+ * cap still applies on top of this).
+ */
+const validateProjectPayload = (body, { partial = false } = {}) => {
+    if (!body || typeof body !== 'object') return 'Request body is required';
+    const { name, description, nodes, edges } = body;
+    if (!partial && (typeof name !== 'string' || !name.trim())) {
+        return 'Project name is required';
+    }
+    if (name !== undefined && (typeof name !== 'string' || !name.trim() || name.length > 200)) {
+        return 'Project name must be a string of 1-200 characters';
+    }
+    if (
+        description !== undefined &&
+        description !== null &&
+        (typeof description !== 'string' || description.length > 2000)
+    ) {
+        return 'Description must be a string of at most 2000 characters';
+    }
+    if (nodes !== undefined && (!Array.isArray(nodes) || nodes.length > 5000)) {
+        return 'Nodes must be an array of at most 5000 items';
+    }
+    if (edges !== undefined && (!Array.isArray(edges) || edges.length > 5000)) {
+        return 'Edges must be an array of at most 5000 items';
+    }
+    return null;
+};
 
 // Helper to get Project with full flow stats (nodeCount)
 const getProjectWithFlowStats = async (projectId) => {
@@ -324,10 +374,7 @@ router.get('/projects', async (req, res) => {
             return handleProjectSearch(req, res);
         }
 
-        const where = {};
-        if (req.user && req.user.id) {
-            where.userId = req.user.id;
-        }
+        const where = await ownedOrCollaboratedWhere(req.user?.id);
 
         const projects = await Project.findAll({
             where,
@@ -376,22 +423,29 @@ router.post('/projects', async (req, res) => {
     let transaction;
     let transactionCommitted = false;
     try {
+        const validationError = validateProjectPayload(req.body);
+        if (validationError) {
+            return res.status(400).json({ error: validationError });
+        }
+
         transaction = await sequelize.transaction();
         const { name, description, nodes, edges } = req.body;
         let userId = req.user ? req.user.id : null;
 
         // Ensure user exists in local DB if we have a userId (from Supabase/Auth)
         if (userId) {
-            // First try to find the user by ID
+            // The authenticated JWT id is authoritative: find by PK first.
             let user = await User.findByPk(userId, { transaction });
 
             if (!user) {
-                // If not found, check if a user with the same email exists
                 const email = req.user.email || 'unknown@haltest.dev';
-                user = await User.findOne({ where: { email }, transaction });
-
+                // Legacy local linking by email is guest/local-only. In
+                // strict cloud mode we never silently attribute a new
+                // project to a different existing user id by email match.
+                if (isGuestAllowed()) {
+                    user = await User.findOne({ where: { email }, transaction });
+                }
                 if (!user) {
-                    // Finally, create the user if absolutely new
                     user = await User.create(
                         {
                             id: userId,
@@ -400,10 +454,6 @@ router.post('/projects', async (req, res) => {
                         },
                         { transaction },
                     );
-                } else if (user.id !== userId) {
-                    // Email exists but under a different ID?
-                    // This could be an auth sync issue. Let's use the existing user's ID.
-                    userId = user.id;
                 }
             }
             userId = user.id;
@@ -520,7 +570,7 @@ router.delete('/projects/bulk', async (req, res) => {
         }
 
         for (const project of projects) {
-            const access = await assertProjectAccess(project.id, req.user?.id);
+            const access = await assertProjectAccess(project.id, req.user?.id, { write: true });
             if (!access.allowed) {
                 await transaction.rollback();
                 return res.status(access.statusCode).json({ error: access.error });
@@ -614,7 +664,7 @@ const handleBulkDelete = async (req, res) => {
         });
 
         for (const project of projects) {
-            const access = await assertProjectAccess(project.id, req.user?.id);
+            const access = await assertProjectAccess(project.id, req.user?.id, { write: true });
             if (!access.allowed) {
                 await transaction.rollback();
                 return res.status(access.statusCode).json({ error: access.error });
@@ -770,7 +820,9 @@ router.post('/projects/import', upload.single('file'), async (req, res) => {
         const targetName = req.body?.name || null;
 
         if (targetProjectId) {
-            const access = await assertProjectAccess(targetProjectId, req.user?.id);
+            const access = await assertProjectAccess(targetProjectId, req.user?.id, {
+                write: true,
+            });
             if (!access.allowed) {
                 await fsp.unlink(uploadedFile.path).catch(() => {});
                 return res.status(access.statusCode).json({ error: access.error });
@@ -839,7 +891,9 @@ router.post('/projects/import/json', async (req, res) => {
 
         const userId = req.user?.id || null;
         if (targetProjectId) {
-            const access = await assertProjectAccess(targetProjectId, req.user?.id);
+            const access = await assertProjectAccess(targetProjectId, req.user?.id, {
+                write: true,
+            });
             if (!access.allowed) {
                 return res.status(access.statusCode).json({ error: access.error });
             }
@@ -876,20 +930,17 @@ const handleProjectSearch = async (req, res) => {
         const pageNum = Math.max(1, parseInt(page) || 1);
         const limitNum = Math.min(500, Math.max(1, parseInt(limit) || 50));
 
-        const where = {};
-        if (req.user && req.user.id) {
-            where.userId = req.user.id;
-        }
+        const conditions = [];
+        const ownershipWhere = await ownedOrCollaboratedWhere(req.user?.id);
+        if (Object.keys(ownershipWhere).length > 0) conditions.push(ownershipWhere);
 
         if (search) {
-            const dialect = sequelize.getDialect();
-            if (dialect === 'postgres') {
-                where.name = { [Op.iLike]: `%${search}%` };
-            } else {
-                // SQLite: LIKE is case-insensitive for ASCII by default
-                where.name = { [Op.like]: `%${search}%` };
-            }
+            // Escaped LIKE/ILIKE: %, _ and \ in the term are literals.
+            const op = sequelize.getDialect() === 'postgres' ? 'ILIKE' : 'LIKE';
+            conditions.push(sequelize.literal(`"Project"."name" ${op} :pat ESCAPE '\\'`));
         }
+
+        const where = conditions.length > 0 ? { [Op.and]: conditions } : {};
 
         // Validate sort field to prevent injection
         const allowedSort = ['name', 'createdAt', 'updatedAt'];
@@ -898,6 +949,7 @@ const handleProjectSearch = async (req, res) => {
 
         const { count, rows } = await Project.findAndCountAll({
             where,
+            replacements: search ? { pat: `%${escapeLikePattern(search)}%` } : undefined,
             limit: limitNum,
             offset: (pageNum - 1) * limitNum,
             order: [[sortField, sortOrder]],
@@ -930,7 +982,7 @@ router.post('/projects/:projectId/flows/import-subflow', async (req, res) => {
     let transaction;
     try {
         const { projectId } = req.params;
-        const access = await assertProjectAccess(projectId, req.user?.id);
+        const access = await assertProjectAccess(projectId, req.user?.id, { write: true });
         if (!access.allowed) {
             return res.status(access.statusCode).json({ error: access.error });
         }
@@ -1214,7 +1266,7 @@ router.get('/projects/:id/disk-tree', async (req, res) => {
 // Create a folder within project
 router.post('/projects/:id/folders', async (req, res) => {
     try {
-        const access = await assertProjectAccess(req.params.id, req.user?.id);
+        const access = await assertProjectAccess(req.params.id, req.user?.id, { write: true });
         if (!access.allowed) {
             return res.status(access.statusCode).json({ error: access.error });
         }
@@ -1241,7 +1293,7 @@ router.post('/projects/:id/folders', async (req, res) => {
 // Delete a folder within project
 router.delete('/projects/:id/folders', async (req, res) => {
     try {
-        const access = await assertProjectAccess(req.params.id, req.user?.id);
+        const access = await assertProjectAccess(req.params.id, req.user?.id, { write: true });
         if (!access.allowed) {
             return res.status(access.statusCode).json({ error: access.error });
         }
@@ -1270,9 +1322,13 @@ router.put('/projects/:id', async (req, res) => {
     try {
         const { name, description, activeFlowId, collaborationEnabled, defaultActionTimeoutMs } =
             req.body;
-        const access = await assertProjectAccess(req.params.id, req.user?.id);
+        const access = await assertProjectAccess(req.params.id, req.user?.id, { write: true });
         if (!access.allowed) {
             return res.status(access.statusCode).json({ error: access.error });
+        }
+        const validationError = validateProjectPayload(req.body, { partial: true });
+        if (validationError) {
+            return res.status(400).json({ error: validationError });
         }
         const project = await Project.findByPk(req.params.id);
         if (!project) {
@@ -1303,7 +1359,7 @@ router.put('/projects/:id', async (req, res) => {
 router.delete('/projects/:id', async (req, res) => {
     let transaction;
     try {
-        const access = await assertProjectAccess(req.params.id, req.user?.id);
+        const access = await assertProjectAccess(req.params.id, req.user?.id, { write: true });
         if (!access.allowed) {
             return res.status(access.statusCode).json({ error: access.error });
         }
@@ -1446,12 +1502,17 @@ router.post('/projects/:projectId/flows', async (req, res) => {
     let transactionCommitted = false;
     try {
         const { projectId } = req.params;
-        const access = await assertProjectAccess(projectId, req.user?.id);
+        const access = await assertProjectAccess(projectId, req.user?.id, { write: true });
         if (!access.allowed) {
             return res.status(access.statusCode).json({ error: access.error });
         }
-        transaction = await sequelize.transaction();
         const { name, type, parentId, nodes, edges } = req.body;
+        if (typeof name !== 'string' || !name.trim() || name.length > 200) {
+            return res
+                .status(400)
+                .json({ error: 'Flow name must be a string of 1-200 characters' });
+        }
+        transaction = await sequelize.transaction();
 
         // Check for duplicate flow name (same project + type) and auto-suffix if needed
         const flowType = type || 'main';
@@ -1673,7 +1734,7 @@ router.put('/projects/:projectId/flows/:flowId', async (req, res) => {
     try {
         const { projectId, flowId } = req.params;
 
-        const access = await assertProjectAccess(projectId, req.user?.id);
+        const access = await assertProjectAccess(projectId, req.user?.id, { write: true });
         if (!access.allowed) {
             return res.status(access.statusCode).json({ error: access.error });
         }
@@ -1815,7 +1876,7 @@ router.put('/projects/:projectId/flows/reorder', async (req, res) => {
     let transaction;
     try {
         const { projectId } = req.params;
-        const access = await assertProjectAccess(projectId, req.user?.id);
+        const access = await assertProjectAccess(projectId, req.user?.id, { write: true });
         if (!access.allowed) {
             return res.status(access.statusCode).json({ error: access.error });
         }
@@ -1852,7 +1913,7 @@ router.delete('/projects/:projectId/flows/:flowId', async (req, res) => {
     try {
         const { projectId, flowId } = req.params;
 
-        const access = await assertProjectAccess(projectId, req.user?.id);
+        const access = await assertProjectAccess(projectId, req.user?.id, { write: true });
         if (!access.allowed) {
             return res.status(access.statusCode).json({ error: access.error });
         }

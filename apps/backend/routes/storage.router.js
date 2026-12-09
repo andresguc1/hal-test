@@ -12,7 +12,12 @@ const router = Router();
 // All project-scoped disk routes require ownership/collaboration on
 // :projectId (strict cloud). Previously any authenticated user could
 // read/write/export any project's disk state by ID.
-router.use('/projects/:projectId', requireProjectAccess('projectId'));
+router.use(
+    '/projects/:projectId',
+    requireProjectAccess('projectId', {
+        write: (req) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method),
+    }),
+);
 
 // ==========================================================
 // PROJECT DISK SYNC
@@ -136,7 +141,7 @@ router.post('/flows/import', async (req, res) => {
             });
         }
 
-        const access = await assertProjectAccess(projectId, req.user?.id);
+        const access = await assertProjectAccess(projectId, req.user?.id, { write: true });
         if (!access.allowed) {
             return res.status(access.statusCode).json({ success: false, message: access.error });
         }

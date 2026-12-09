@@ -10,9 +10,12 @@ import { isGuestAllowed } from '../config/env.js';
 
 /**
  * Verifica que el usuario autenticado tenga acceso al proyecto.
+ * Con { write: true }, un colaborador con rol 'viewer' queda denegado
+ * (read-only, mismo criterio que el frontend/YjsServer): toda ruta que
+ * muta estado debe pasar write.
  * Devuelve { allowed, project, statusCode, error }.
  */
-export const assertProjectAccess = async (projectId, userId) => {
+export const assertProjectAccess = async (projectId, userId, { write = false } = {}) => {
     const project = await Project.findByPk(projectId);
     if (!project) {
         return { allowed: false, project: null, statusCode: 404, error: 'Project not found' };
@@ -26,15 +29,23 @@ export const assertProjectAccess = async (projectId, userId) => {
     const collab = await CollaboratorRole.findOne({
         where: { projectId, userId },
     });
-    if (collab) {
-        return { allowed: true, project };
+    if (!collab) {
+        return {
+            allowed: false,
+            project,
+            statusCode: 403,
+            error: 'Forbidden: access to this project is denied',
+        };
     }
-    return {
-        allowed: false,
-        project,
-        statusCode: 403,
-        error: 'Forbidden: access to this project is denied',
-    };
+    if (write && collab.role === 'viewer') {
+        return {
+            allowed: false,
+            project,
+            statusCode: 403,
+            error: 'Forbidden: viewer role is read-only',
+        };
+    }
+    return { allowed: true, project };
 };
 
 /**
@@ -68,7 +79,7 @@ export const assertProjectOwner = async (projectId, userId) => {
  * checks in project.router.
  */
 export const requireProjectAccess =
-    (source = 'projectId') =>
+    (source = 'projectId', { write = false } = {}) =>
     async (req, res, next) => {
         try {
             const projectId =
@@ -78,7 +89,10 @@ export const requireProjectAccess =
             if (!projectId) {
                 return res.status(400).json({ success: false, error: 'projectId is required' });
             }
-            const access = await assertProjectAccess(projectId, req.user?.id);
+            const isWrite = typeof write === 'function' ? write(req) : write;
+            const access = await assertProjectAccess(projectId, req.user?.id, {
+                write: isWrite,
+            });
             if (!access.allowed) {
                 return res.status(access.statusCode).json({
                     success: false,

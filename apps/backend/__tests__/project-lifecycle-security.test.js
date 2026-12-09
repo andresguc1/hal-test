@@ -11,6 +11,7 @@ const { tokenUsers } = vi.hoisted(() => ({
     tokenUsers: {
         'token-user-a': { id: 'user-a', email: 'a@test.dev', user_metadata: {} },
         'token-user-b': { id: 'user-b', email: 'b@test.dev', user_metadata: {} },
+        'token-user-c': { id: 'user-c', email: 'c@test.dev', user_metadata: {} },
     },
 }));
 vi.mock('../services/supabaseClient.js', () => ({
@@ -28,7 +29,7 @@ vi.mock('../services/supabaseClient.js', () => ({
 }));
 
 import app from '../app.js';
-import { Project, Canvas, Flow, Node, User } from '../database/init.js';
+import { Project, Canvas, Flow, Node, User, CollaboratorRole, initDb } from '../database/init.js';
 import { projectStorageService } from '../services/ProjectStorageService.js';
 import { projectImportService } from '../services/ProjectImportService.js';
 import { projectExportService } from '../services/ProjectExportService.js';
@@ -50,6 +51,7 @@ const trackProject = (p) => {
 };
 
 beforeAll(async () => {
+    await initDb();
     process.env.NODE_ENV = 'production';
     process.env.HALTEST_MODE = 'cloud';
     process.env.AUTH_ENABLED = 'true';
@@ -92,6 +94,9 @@ afterAll(async () => {
     for (const [key, value] of Object.entries(originalEnv)) {
         process.env[key] = value;
     }
+    await CollaboratorRole.destroy({
+        where: { projectId: createdProjectIds },
+    }).catch(() => {});
     for (const id of createdProjectIds) {
         await projectStorageService.deleteProject(id).catch(() => {});
         await Project.destroy({ where: { id } }).catch(() => {});
@@ -241,5 +246,89 @@ describe('project deletion disk cleanup', () => {
         expect(res.status).toBe(200);
         expect(await Project.findByPk(project.id)).toBeNull();
         expect(fs.existsSync(dir)).toBe(false);
+    });
+});
+
+// Runs last in this file: grants B (viewer) and C (editor) collaboration
+// on projectA, which the earlier IDOR describes assume they do not have.
+describe('collaborator roles, listing and validation (strict cloud)', () => {
+    const AUTH_C = { Authorization: 'Bearer token-user-c' };
+
+    beforeAll(async () => {
+        await User.findOrCreate({ where: { id: 'user-c' }, defaults: { email: 'c@test.dev' } });
+        await CollaboratorRole.findOrCreate({
+            where: { projectId: projectA.id, userId: 'user-b' },
+            defaults: { role: 'viewer' },
+        });
+        await CollaboratorRole.findOrCreate({
+            where: { projectId: projectA.id, userId: 'user-c' },
+            defaults: { role: 'editor' },
+        });
+    }, 60000);
+
+    it('viewer collaborator can read the shared project', async () => {
+        const res = await request(app).get(`/api/projects/${projectA.id}`).set(AUTH_B);
+        expect(res.status).toBe(200);
+    });
+
+    it('viewer collaborator cannot mutate the shared project', async () => {
+        const res = await request(app)
+            .put(`/api/projects/${projectA.id}`)
+            .set(AUTH_B)
+            .send({ name: 'Hacked By Viewer' });
+        expect(res.status).toBe(403);
+        expect((await Project.findByPk(projectA.id)).name).toBe('Lifecycle A');
+    });
+
+    it('viewer collaborator cannot write via storage routes', async () => {
+        const res = await request(app)
+            .post(`/api/storage/projects/${projectA.id}/components`)
+            .set(AUTH_B)
+            .send({ name: 'Nope' });
+        expect(res.status).toBe(403);
+    });
+
+    it('editor collaborator can mutate the shared project', async () => {
+        const res = await request(app)
+            .put(`/api/projects/${projectA.id}`)
+            .set(AUTH_C)
+            .send({ description: 'edited by editor' });
+        expect(res.status).toBe(200);
+    });
+
+    it('project list includes collaborated projects', async () => {
+        for (const auth of [AUTH_B, AUTH_C]) {
+            const res = await request(app).get('/api/projects').set(auth);
+            expect(res.status).toBe(200);
+            const ids = (Array.isArray(res.body) ? res.body : res.body.projects).map((p) => p.id);
+            expect(ids).toContain(projectA.id);
+        }
+    });
+
+    it('creation validation rejects missing and oversized names', async () => {
+        const missing = await request(app).post('/api/projects').set(AUTH_A).send({});
+        expect(missing.status).toBe(400);
+
+        const oversized = await request(app)
+            .post('/api/projects')
+            .set(AUTH_A)
+            .send({ name: 'x'.repeat(201) });
+        expect(oversized.status).toBe(400);
+    });
+
+    it('search treats % in the term as a literal, not a wildcard', async () => {
+        const pct = trackProject(
+            await Project.create({ name: '100% Coverage Plan', userId: 'user-a' }),
+        );
+        const other = trackProject(
+            await Project.create({ name: '100X Coverage Plan', userId: 'user-a' }),
+        );
+        expect(other.id).not.toBe(pct.id);
+
+        const res = await request(app).get('/api/projects').query({ search: '100%' }).set(AUTH_A);
+        expect(res.status).toBe(200);
+        const names = res.body.projects.map((p) => p.name);
+        expect(names).toContain('100% Coverage Plan');
+        expect(names).not.toContain('100X Coverage Plan');
     });
 });

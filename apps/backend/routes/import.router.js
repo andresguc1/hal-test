@@ -489,7 +489,7 @@ router.post('/flow-package/:projectId', async (req, res) => {
                 .json({ success: false, message: 'flow (with nodes) is required' });
         }
 
-        const access = await assertProjectAccess(projectId, req.user?.id);
+        const access = await assertProjectAccess(projectId, req.user?.id, { write: true });
         if (!access.allowed) {
             return res.status(access.statusCode).json({ success: false, message: access.error });
         }
